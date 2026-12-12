@@ -1,0 +1,1432 @@
+package com.hungergames;
+
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.Direction;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.Container;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Relative;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Runs one Block Games match at a time.
+ *
+ * Phases: IDLE -> COUNTDOWN (frozen on pedestals) -> GRACE (no PvP) -> BATTLE
+ *         -> DEATHMATCH_COUNTDOWN -> DEATHMATCH -> ENDING -> IDLE
+ *
+ * Every block the mod places (pedestals, chests, cornucopia) is recorded and restored when the
+ * match ends, and the world border is put back how it was.
+ */
+public class GameManager {
+    public enum Phase { IDLE, VOTING, REAPING, COUNTDOWN, GRACE, BATTLE, DEATHMATCH_COUNTDOWN, DEATHMATCH, ENDING }
+
+    private HGConfig config;
+    private final Random rnd = new Random();
+    private final Sidebar sidebar = new Sidebar();
+    private final Sponsors sponsors = new Sponsors();
+
+    private Phase phase = Phase.IDLE;
+    private MinecraftServer server;
+    private ServerLevel level;
+    private double centerX, centerZ;
+    private int centerY;
+    private int radius;          // arena radius for this match
+    private int pedestalRadius;  // pedestal ring radius for this match
+
+    // Built arena
+    private ArenaBuilder builder;
+    private ArenaLayout arena; // non-null while a match runs in the built arena
+    private final ArenaHazards hazards = new ArenaHazards();
+    private final Sabotage sabotage = new Sabotage();
+
+    // Extras
+    private final Districts districts = new Districts();
+    private final FallenDisplay fallen = new FallenDisplay();
+    private final Parachutes parachutes = new Parachutes();
+    private boolean quell;           // this match is a Quarter Quell
+    private boolean wasPeaceful;     // we switched the world off Peaceful for the match
+
+    // Before the match: the vote and the reaping
+    private final Stats stats = new Stats();
+    private final Training training = new Training();
+    private final Map<UUID, String> votes = new HashMap<>();
+    private ArenaLayout pendingArena;
+    private ServerLevel pendingLevel;
+    private Vec3 pendingPos;
+    private final List<UUID> reapIds = new ArrayList<>();
+    private int startedDistricts;
+
+    // Players
+    private final Set<UUID> lobby = new LinkedHashSet<>();
+    private final Map<UUID, String> kitChoice = new HashMap<>();
+    private final Set<UUID> alive = new LinkedHashSet<>();
+    private final Set<UUID> participants = new HashSet<>();   // everyone we changed (tributes + spectators)
+    private final Set<UUID> needsReset = new HashSet<>();     // were offline when the match ended
+    private final Map<UUID, String> names = new HashMap<>();
+    private final Map<UUID, Integer> kills = new HashMap<>();
+    private final Map<UUID, Vec3> frozenAt = new HashMap<>();
+    private int startedWith;
+    private final List<UUID> winners = new ArrayList<>();
+
+    // World changes
+    private final Map<BlockPos, BlockState> changedBlocks = new LinkedHashMap<>();
+    private final List<BlockPos> chests = new ArrayList<>();
+    private double savedBorderSize, savedBorderX, savedBorderZ;
+
+    // Timing
+    private int phaseTicks;
+    private int gameTicks;
+    private int gameSeconds;
+    private boolean refilled, feastWarned, feastSpawned, borderStarted;
+
+    // Border interpolation (done by hand so it works across border API changes)
+    private boolean shrinking;
+    private double borderFrom, borderTo;
+    private int borderStartTick, borderDurationTicks;
+
+    public GameManager(HGConfig config) {
+        this.config = config;
+        stats.load();
+        LootTables.load();
+    }
+
+    // ------------------------------------------------------------------ lobby
+
+    public Phase phase() { return phase; }
+    public HGConfig config() { return config; }
+    public Sponsors sponsors() { return sponsors; }
+    public boolean isRunning() { return phase != Phase.IDLE; }
+    public boolean isAlive(UUID id) { return alive.contains(id); }
+    public int aliveCount() { return alive.size(); }
+    public Set<UUID> lobby() { return lobby; }
+
+    public boolean join(ServerPlayer player) {
+        return lobby.add(player.getUUID());
+    }
+
+    public boolean leave(ServerPlayer player) {
+        return lobby.remove(player.getUUID());
+    }
+
+    public void chooseKit(ServerPlayer player, String kit) {
+        kitChoice.put(player.getUUID(), kit);
+    }
+
+    public String kitOf(UUID id) {
+        return kitChoice.get(id);
+    }
+
+    public void reload() {
+        this.config = HGConfig.load();
+        LootTables.load();
+    }
+
+    public void setCenter(double x, double z) {
+        config.hasCenter = true;
+        config.centerX = x;
+        config.centerZ = z;
+        config.save();
+    }
+
+    public void setRadius(int radius) {
+        config.arenaRadius = radius;
+        config.save();
+    }
+
+    // ------------------------------------------------------------------ start
+
+    /** /hg start: runs the arena vote (if 2+ arenas), then the reaping, then the match. Returns an error or null. */
+    public String start(CommandSourceStack source) {
+        if (phase != Phase.IDLE) return "A game is already running. Use /hg stop first.";
+        if (builder != null) return "The arena is still being built. Hang on!";
+        server = source.getServer();
+        pendingLevel = source.getLevel();
+        pendingPos = source.getPosition();
+        List<ServerPlayer> tributes = pickTributes();
+        if (tributes.size() < config.minPlayers) {
+            return "Need at least " + config.minPlayers + " tributes (have " + tributes.size()
+                    + "). Players can /hg join, or test alone with /hg set minplayers 1.";
+        }
+        List<ArenaLayout> arenas = config.layouts();
+        if (arenas.size() > 1 && config.arenaVoting) {
+            votes.clear();
+            setPhase(Phase.VOTING);
+            List<String> names = new ArrayList<>();
+            for (ArenaLayout a : arenas) names.add(a.style + " (" + a.displayName() + ")");
+            broadcast(Msg.with(Component.literal("Vote for the arena! ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                    .append(Component.literal("Type /hg vote <arena> within " + config.voteSeconds + "s: " + String.join(", ", names))
+                            .withStyle(ChatFormatting.YELLOW))));
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                Msg.title(p, Component.literal("VOTE").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+                        Component.literal("/hg vote <arena>").withStyle(ChatFormatting.GRAY), 5, 50, 10);
+            }
+            return null;
+        }
+        afterVote(config.activeLayout());
+        return null;
+    }
+
+    private List<ServerPlayer> pickTributes() {
+        List<ServerPlayer> tributes = new ArrayList<>();
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            if (lobby.contains(p.getUUID())) tributes.add(p);
+        }
+        if (tributes.isEmpty()) {
+            // Nobody used /hg join: everyone who isn't spectating plays.
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                if (!p.isSpectator()) tributes.add(p);
+            }
+        }
+        return tributes;
+    }
+
+    /** A vote for an arena style. Returns an error or null. */
+    public String vote(ServerPlayer player, String style) {
+        if (phase != Phase.VOTING) return "There's no vote right now.";
+        if (config.layout(style) == null) return "No " + style + " arena is built. Options: " + String.join(", ", config.arenas.keySet());
+        votes.put(player.getUUID(), style);
+        broadcast(Msg.info(player.getScoreboardName() + " voted for " + config.layout(style).displayName() + "."));
+        return null;
+    }
+
+    private void tickVoting() {
+        int total = config.voteSeconds * 20;
+        if (phaseTicks % 100 == 0 && phaseTicks < total) {
+            broadcast(Msg.info(((total - phaseTicks) / 20) + "s left to vote. " + voteTally()));
+        }
+        if (phaseTicks < total) return;
+        Map<String, Integer> count = new HashMap<>();
+        for (String v : votes.values()) count.merge(v, 1, Integer::sum);
+        List<String> best = new ArrayList<>();
+        int top = 0;
+        for (ArenaLayout a : config.layouts()) {
+            int c = count.getOrDefault(a.style, 0);
+            if (c > top) { top = c; best.clear(); }
+            if (c == top) best.add(a.style);
+        }
+        ArenaLayout chosen = config.layout(best.get(rnd.nextInt(best.size())));
+        broadcast(Msg.with(Component.literal("The arena will be " + chosen.displayName() + "!").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                .append(Component.literal(top == 0 ? " (nobody voted, so the Gamemakers chose)" : " (" + top + " votes)").withStyle(ChatFormatting.GRAY))));
+        afterVote(chosen);
+    }
+
+    private String voteTally() {
+        Map<String, Integer> count = new HashMap<>();
+        for (String v : votes.values()) count.merge(v, 1, Integer::sum);
+        List<String> parts = new ArrayList<>();
+        for (ArenaLayout a : config.layouts()) parts.add(a.style + ": " + count.getOrDefault(a.style, 0));
+        return String.join(", ", parts);
+    }
+
+    /** After the vote (or with no vote): the reaping, or straight into the match. */
+    private void afterVote(ArenaLayout chosen) {
+        pendingArena = chosen;
+        if (!config.reaping) {
+            begin();
+            return;
+        }
+        reapIds.clear();
+        List<ServerPlayer> tributes = pickTributes();
+        java.util.Collections.shuffle(tributes, rnd);
+        for (ServerPlayer p : tributes) reapIds.add(p.getUUID());
+        setPhase(Phase.REAPING);
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            Msg.title(p, Component.literal("THE REAPING").withStyle(ChatFormatting.WHITE, ChatFormatting.BOLD),
+                    Component.literal("Ladies first...").withStyle(ChatFormatting.GRAY), 10, 50, 10);
+        }
+        soundAll(SoundEvents.BELL_BLOCK, 1f, 0.8f);
+    }
+
+    private static final int REAP_INTRO = 70, REAP_PER = 45, REAP_SHOWN = 12;
+
+    private void tickReaping() {
+        int shown = Math.min(reapIds.size(), REAP_SHOWN);
+        int t = phaseTicks - REAP_INTRO;
+        if (t >= 0 && t % REAP_PER == 0) {
+            int i = t / REAP_PER;
+            if (i < shown) {
+                UUID id = reapIds.get(i);
+                ServerPlayer p = server.getPlayerList().getPlayer(id);
+                String name = p != null ? p.getScoreboardName() : "?";
+                int score = training.scoreOrAssign(id);
+                Component title = Component.literal(name).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD);
+                Component sub = Component.literal("Training score: " + score + (training.didTrain(id) ? "" : " (untrained)"))
+                        .withStyle(score >= 9 ? ChatFormatting.YELLOW : ChatFormatting.GRAY);
+                for (ServerPlayer pl : server.getPlayerList().getPlayers()) Msg.title(pl, title, sub, 3, 35, 7);
+                broadcast(Msg.with(Component.literal("Tribute " + (i + 1) + ": ").withStyle(ChatFormatting.GRAY).append(title.copy())
+                        .append(Component.literal(" (score " + score + ")").withStyle(ChatFormatting.GRAY))));
+                soundAll(SoundEvents.BELL_BLOCK, 0.8f, 1.2f);
+            } else if (i == shown) {
+                if (reapIds.size() > shown) {
+                    for (int k = shown; k < reapIds.size(); k++) training.scoreOrAssign(reapIds.get(k));
+                    broadcast(Msg.info("...and " + (reapIds.size() - shown) + " more tributes."));
+                }
+                begin();
+            }
+        }
+    }
+
+    /** Sets the match up and puts the tributes on their pedestals. */
+    private void begin() {
+        level = pendingLevel;
+        List<ServerPlayer> tributes = pickTributes();
+        if (tributes.size() < config.minPlayers) {
+            broadcast(Msg.bad("Not enough tributes any more (need " + config.minPlayers + "). The match is off."));
+            setPhase(Phase.IDLE);
+            return;
+        }
+        String error = beginMatch(tributes);
+        if (error != null) {
+            broadcast(Msg.bad(error));
+            setPhase(Phase.IDLE);
+        }
+    }
+
+    private String beginMatch(List<ServerPlayer> tributes) {
+        arena = pendingArena;
+        if (arena != null) {
+            // The built arena always hosts the match.
+            centerX = arena.cx + 0.5;
+            centerZ = arena.cz + 0.5;
+            radius = arena.radius;
+            pedestalRadius = Math.max(config.pedestalRadius, arena.pedestalRadius()); // clear of the cornucopia
+        } else {
+            if (config.hasCenter) {
+                centerX = config.centerX;
+                centerZ = config.centerZ;
+            } else {
+                centerX = pendingPos.x;
+                centerZ = pendingPos.z;
+            }
+            radius = config.arenaRadius;
+            pedestalRadius = config.pedestalRadius;
+        }
+        centerY = arena != null ? arena.cornucopiaFloorY()
+                : surface((int) Math.floor(centerX), (int) Math.floor(centerZ)).getY();
+
+        resetState();
+        hazards.reset(config);
+
+        // Hostile mobs (the mutts) vanish instantly on Peaceful, so the match runs on Easy.
+        if (level.getDifficulty() == Difficulty.PEACEFUL) {
+            wasPeaceful = true;
+            server.setDifficulty(Difficulty.EASY, true);
+            broadcast(Msg.info("Difficulty set to Easy for the match so the mutts can appear. It goes back to Peaceful afterwards."));
+        }
+        sabotage.reset();
+        fallen.clear();
+        parachutes.clear();
+
+        // Quarter Quell: pair tributes into districts (partners get neighbouring pedestals)
+        quell = config.quarterQuell;
+        if (quell) {
+            districts.assign(tributes, config.districtSize, rnd);
+            startedDistricts = districts.count();
+        }
+
+        // World border (in the built arena it sits right at the cliff edge: the force field)
+        WorldBorder border = level.getWorldBorder();
+        savedBorderSize = border.getSize();
+        savedBorderX = border.getCenterX();
+        savedBorderZ = border.getCenterZ();
+        border.setCenter(centerX, centerZ);
+        border.setSize(radius * 2.0);
+
+        broadcast(Msg.info("Preparing the arena..."));
+        buildCornucopia();
+        scatterChests();
+        if (arena != null) {
+            for (int[] spot : arena.tunnelChestSpots()) {
+                placeChest(new BlockPos(spot[0], spot[1], spot[2]), LootTables.Tier.COMMON); // supplies hidden in the tunnels
+            }
+        }
+
+        // Tributes onto pedestals
+        startedWith = tributes.size();
+        for (int i = 0; i < tributes.size(); i++) {
+            ServerPlayer p = tributes.get(i);
+            double angle = (Math.PI * 2 * i) / tributes.size();
+            int px = (int) Math.floor(centerX + Math.cos(angle) * pedestalRadius);
+            int pz = (int) Math.floor(centerZ + Math.sin(angle) * pedestalRadius);
+            BlockPos ground = surface(px, pz);
+            place(ground, Blocks.POLISHED_ANDESITE.defaultBlockState());
+
+            double x = ground.getX() + 0.5, y = ground.getY() + 1, z = ground.getZ() + 0.5;
+            float yaw = (float) (Math.toDegrees(Math.atan2(centerZ - z, centerX - x)) - 90.0);
+            prepare(p, GameType.SURVIVAL);
+            teleport(p, x, y, z, yaw, 0f);
+            frozenAt.put(p.getUUID(), new Vec3(x, y, z));
+
+            UUID id = p.getUUID();
+            alive.add(id);
+            participants.add(id);
+            names.put(id, p.getScoreboardName());
+            kills.put(id, 0);
+            Kits.give(p, kitChoice.get(id));
+            stats.played(id, p.getScoreboardName());
+            training.scoreOrAssign(id);
+        }
+        if (quell) districts.createTeams(server, names);
+
+        // Everyone else watches and sponsors
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            if (alive.contains(p.getUUID())) continue;
+            sponsors.grant(p.getUUID(), config.sponsorStartPoints);
+            if (config.nonParticipantsSpectate) makeSpectator(p);
+        }
+
+        sidebar.create(server);
+        for (UUID id : alive) sidebar.setKills(server, sidebarName(id), 0);
+
+        setPhase(Phase.COUNTDOWN);
+        if (quell) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                int d = districts.of(p.getUUID());
+                Msg.title(p, Component.literal("QUARTER QUELL").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+                        Component.literal(d > 0 ? "You fight for District " + d + ". Protect your partner." : "Twice the tributes")
+                                .withStyle(d > 0 ? Districts.colour(d) : ChatFormatting.GRAY), 5, 60, 10);
+            }
+        }
+        if (arena != null && arena.isParadise()) {
+            broadcast(Msg.with(Component.literal("Rumour has it the arena's water supply is hidden somewhere beneath the woods...")
+                    .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.ITALIC)));
+        }
+        if (arena != null && arena.isClock()) {
+            broadcast(Msg.with(Component.literal("Tick, tock. This arena is a clock. Each hour, something terrible happens in one wedge of it...")
+                    .withStyle(ChatFormatting.DARK_AQUA, ChatFormatting.ITALIC)));
+        }
+        broadcast(Msg.with(Component.literal(startedWith + " tributes have entered the arena. ")
+                .withStyle(ChatFormatting.GOLD)
+                .append(Component.literal("May the odds be ever in your favour.").withStyle(ChatFormatting.ITALIC, ChatFormatting.GRAY))));
+        return null;
+    }
+
+    private void resetState() {
+        alive.clear();
+        participants.clear();
+        names.clear();
+        kills.clear();
+        frozenAt.clear();
+        changedBlocks.clear();
+        chests.clear();
+        sponsors.clear();
+        winners.clear();
+        gameTicks = 0;
+        gameSeconds = 0;
+        refilled = feastWarned = feastSpawned = borderStarted = shrinking = false;
+    }
+
+    private void buildCornucopia() {
+        BlockPos centre = surface((int) Math.floor(centerX), (int) Math.floor(centerZ));
+        // A gold marker in the ground with a ring of high-tier chests around it
+        // (the built arena already has its golden horn).
+        if (arena == null) place(centre.below(), Blocks.GOLD_BLOCK.defaultBlockState());
+        int n = Math.max(0, config.cornucopiaChests);
+        for (int i = 0; i < n; i++) {
+            double angle = (Math.PI * 2 * i) / n;
+            int x = (int) Math.round(centerX - 0.5 + Math.cos(angle) * 3);
+            int z = (int) Math.round(centerZ - 0.5 + Math.sin(angle) * 3);
+            placeChest(centreSpot(x, z), LootTables.Tier.CORNUCOPIA, angle);
+        }
+    }
+
+    /**
+     * Where a chest at the cornucopia goes. In a built arena that's the cornucopia's floor (the old
+     * code used the height map, which put chests on top of the dome), anywhere else the ground.
+     */
+    private BlockPos centreSpot(int x, int z) {
+        return arena != null ? new BlockPos(x, arena.cornucopiaFloorY(), z) : surface(x, z);
+    }
+
+    private void scatterChests() {
+        int min = pedestalRadius + 6;
+        int span = Math.max(1, radius - (arena != null ? 12 : 6) - min);
+        for (int i = 0; i < config.lootChests; i++) {
+            for (int attempt = 0; attempt < 12; attempt++) {
+                double angle = rnd.nextDouble() * Math.PI * 2;
+                double dist = min + rnd.nextDouble() * span;
+                int x = (int) Math.floor(centerX + Math.cos(angle) * dist);
+                int z = (int) Math.floor(centerZ + Math.sin(angle) * dist);
+                BlockPos pos = surface(x, z);
+                if (goodChestSpot(pos)) {
+                    placeChest(pos, LootTables.Tier.COMMON);
+                    break;
+                }
+            }
+        }
+    }
+
+    private boolean goodChestSpot(BlockPos pos) {
+        return level.getBlockState(pos).canBeReplaced()
+                && level.getFluidState(pos).isEmpty()
+                && level.getFluidState(pos.below()).isEmpty()
+                && !level.getBlockState(pos.below()).isAir();
+    }
+
+    // ------------------------------------------------------------------ ticking
+
+    public void tick(MinecraftServer server) {
+        if (builder != null && builder.tick()) builder = null;
+        training.tick(server, config.trainingSeconds);
+        if (phase == Phase.IDLE) return;
+        this.server = server;
+        phaseTicks++;
+
+        switch (phase) {
+            case VOTING -> tickVoting();
+            case REAPING -> tickReaping();
+            case COUNTDOWN -> tickCountdown();
+            case GRACE, BATTLE, DEATHMATCH -> tickMatch();
+            case DEATHMATCH_COUNTDOWN -> tickDeathmatchCountdown();
+            case ENDING -> {
+                if (phaseTicks % 12 == 0 && phaseTicks <= 120) victoryFireworks();
+                if (phaseTicks >= config.endDelaySeconds * 20) finish();
+            }
+            default -> {}
+        }
+    }
+
+    private void tickCountdown() {
+        if (config.pedestalMines && phaseTicks > 10) checkMines(); // short delay so teleport lag can't set them off
+        else enforceFreeze();
+        int total = config.countdownSeconds * 20;
+        if (phaseTicks % 20 == 0 && phaseTicks < total) {
+            int left = (total - phaseTicks) / 20;
+            if (left <= 5 || left % 5 == 0) {
+                for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                    Msg.title(p, Component.literal(String.valueOf(left)).withStyle(left <= 3 ? ChatFormatting.RED : ChatFormatting.GOLD),
+                            Component.literal(config.pedestalMines ? "Step off early and you'll be blown up" : "Stay on your pedestal")
+                                    .withStyle(ChatFormatting.GRAY), 0, 25, 5);
+                }
+                soundAll(SoundEvents.EXPERIENCE_ORB_PICKUP, 1f, left <= 3 ? 1.6f : 1f);
+            }
+        }
+        if (phaseTicks >= total) {
+            frozenAt.clear();
+            setPhase(Phase.GRACE);
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                Msg.title(p, Component.literal("LET THE GAMES BEGIN").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+                        Component.literal("Grace period: " + config.gracePeriodSeconds + "s, no PvP").withStyle(ChatFormatting.GREEN), 5, 50, 15);
+            }
+            soundAll(SoundEvents.ENDER_DRAGON_GROWL, 0.6f, 1f);
+        }
+    }
+
+    private void tickMatch() {
+        gameTicks++;
+        boolean newSecond = gameTicks % 20 == 0;
+        if (newSecond) gameSeconds++;
+        tickBorder();
+        if (arena != null) {
+            if (sabotage.glitching()) sabotage.tick(this, arena);
+            else hazards.tick(this, arena, gameTicks, newSecond);
+        }
+        fallen.tick(this);
+        parachutes.tick(level);
+
+        if (!newSecond) return;
+
+        if (config.fallenIntervalSeconds > 0 && gameSeconds % config.fallenIntervalSeconds == 0
+                && phase != Phase.DEATHMATCH && !sabotage.glitching()) {
+            fallen.start(this);
+        }
+
+        if (phase != Phase.DEATHMATCH) runTimeline();
+
+        if (gameSeconds % config.sponsorPointIntervalSeconds == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                if (!alive.contains(p.getUUID())) sponsors.grant(p.getUUID(), 1);
+            }
+        }
+
+        updateActionBars();
+        checkWin();
+    }
+
+    private void runTimeline() {
+        if (phase == Phase.GRACE && gameSeconds >= config.gracePeriodSeconds) {
+            setPhase(Phase.BATTLE);
+            broadcast(Msg.bad("The grace period is over. PvP is enabled!"));
+            soundAll(SoundEvents.WITHER_SPAWN, 0.4f, 1.2f);
+        }
+
+        if (!refilled && gameSeconds >= config.chestRefillAtSeconds) {
+            refilled = true;
+            refillChests();
+        }
+
+        if (!feastWarned && gameSeconds >= config.feastAtSeconds - config.feastWarningSeconds) {
+            feastWarned = true;
+            broadcast(Msg.info("The feast begins in " + config.feastWarningSeconds + " seconds at the cornucopia ("
+                    + (int) centerX + ", " + centerY + ", " + (int) centerZ + ")."));
+        }
+
+        if (!feastSpawned && gameSeconds >= config.feastAtSeconds) {
+            feastSpawned = true;
+            spawnFeast();
+        }
+
+        if (!borderStarted && gameSeconds >= config.borderShrinkAtSeconds) {
+            borderStarted = true;
+            startShrink(level.getWorldBorder().getSize(), config.borderFinalSize, config.borderShrinkDurationSeconds);
+            broadcast(Msg.bad("The arena is shrinking! Head for the centre."));
+        }
+
+        boolean fewLeft = startedWith > config.deathmatchPlayers && alive.size() <= config.deathmatchPlayers;
+        if (phase == Phase.BATTLE && (fewLeft || gameSeconds >= config.deathmatchAtSeconds) && alive.size() >= 2) {
+            startDeathmatch();
+        }
+    }
+
+    private void refillChests() {
+        for (BlockPos pos : chests) {
+            BlockEntity be = level.getBlockEntity(pos);
+            if (be instanceof Container container) {
+                boolean centre = pos.distSqr(BlockPos.containing(centerX, pos.getY(), centerZ)) <= 25;
+                LootTables.fill(container, centre ? LootTables.Tier.CORNUCOPIA : LootTables.Tier.COMMON, rnd);
+            }
+        }
+        broadcast(Msg.info("The chests have been refilled."));
+        soundAll(SoundEvents.CHEST_OPEN, 1f, 0.8f);
+    }
+
+    private void spawnFeast() {
+        int n = Math.max(0, config.feastChests);
+        for (int i = 0; i < n; i++) {
+            double angle = (Math.PI * 2 * i) / n + Math.PI / n;
+            int x = (int) Math.round(centerX - 0.5 + Math.cos(angle) * 5);
+            int z = (int) Math.round(centerZ - 0.5 + Math.sin(angle) * 5);
+            placeChest(centreSpot(x, z), LootTables.Tier.FEAST, angle);
+        }
+        broadcast(Msg.with(Component.literal("The feast has begun at the cornucopia!").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)));
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            Msg.title(p, Component.literal("THE FEAST").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+                    Component.literal("Something each of you needs desperately").withStyle(ChatFormatting.GRAY), 5, 50, 15);
+        }
+        soundAll(SoundEvents.PLAYER_LEVELUP, 1f, 0.7f);
+    }
+
+    // ------------------------------------------------------------------ deathmatch
+
+    private void startDeathmatch() {
+        shrinking = false;
+        setPhase(Phase.DEATHMATCH_COUNTDOWN);
+        WorldBorder border = level.getWorldBorder();
+        border.setCenter(centerX, centerZ);
+        border.setSize(config.deathmatchBorderSize);
+
+        List<UUID> ids = new ArrayList<>(alive);
+        for (int i = 0; i < ids.size(); i++) {
+            ServerPlayer p = server.getPlayerList().getPlayer(ids.get(i));
+            if (p == null) continue;
+            double angle = (Math.PI * 2 * i) / ids.size();
+            int px = (int) Math.floor(centerX + Math.cos(angle) * config.deathmatchRadius);
+            int pz = (int) Math.floor(centerZ + Math.sin(angle) * config.deathmatchRadius);
+            BlockPos ground = surface(px, pz);
+            double x = ground.getX() + 0.5, y = ground.getY(), z = ground.getZ() + 0.5;
+            float yaw = (float) (Math.toDegrees(Math.atan2(centerZ - z, centerX - x)) - 90.0);
+            teleport(p, x, y, z, yaw, 0f);
+            frozenAt.put(p.getUUID(), new Vec3(x, y, z));
+            p.addEffect(new MobEffectInstance(MobEffects.GLOWING, 20 * 60 * 10, 0, false, false));
+        }
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            Msg.title(p, Component.literal("DEATHMATCH").withStyle(ChatFormatting.DARK_RED, ChatFormatting.BOLD),
+                    Component.literal(alive.size() + " tributes remain").withStyle(ChatFormatting.GRAY), 5, 50, 15);
+        }
+        soundAll(SoundEvents.ENDER_DRAGON_GROWL, 0.8f, 0.7f);
+    }
+
+    private void tickDeathmatchCountdown() {
+        enforceFreeze();
+        if (phaseTicks >= config.deathmatchCountdownSeconds * 20) {
+            frozenAt.clear();
+            setPhase(Phase.DEATHMATCH);
+            startShrink(config.deathmatchBorderSize, config.deathmatchFinalBorderSize, config.deathmatchShrinkSeconds);
+            broadcast(Msg.bad("FIGHT!"));
+            if (arena != null) hazards.onDeathmatch(this, arena, gameTicks);
+            soundAll(SoundEvents.WITHER_SPAWN, 0.5f, 1f);
+        }
+    }
+
+    // ------------------------------------------------------------------ border
+
+    private void startShrink(double from, double to, int seconds) {
+        shrinking = true;
+        borderFrom = from;
+        borderTo = to;
+        borderStartTick = gameTicks;
+        borderDurationTicks = Math.max(1, seconds * 20);
+    }
+
+    private void tickBorder() {
+        if (!shrinking) return;
+        if (sabotage.glitching()) { // the border machinery is down: pause the shrink
+            borderStartTick++;
+            return;
+        }
+        if (gameTicks % 10 != 0) return;
+        double t = Math.min(1.0, (gameTicks - borderStartTick) / (double) borderDurationTicks);
+        level.getWorldBorder().setSize(borderFrom + (borderTo - borderFrom) * t);
+        if (t >= 1.0) shrinking = false;
+    }
+
+    // ------------------------------------------------------------------ damage & death
+
+    public boolean allowDamage(LivingEntity entity, DamageSource source, float amount) {
+        if (training.onDamage(entity, source)) return false; // training dummies count the hit and take no damage
+        if (phase == Phase.IDLE || !(entity instanceof ServerPlayer player) || !alive.contains(player.getUUID())) return true;
+        if (phase == Phase.COUNTDOWN || phase == Phase.DEATHMATCH_COUNTDOWN || phase == Phase.ENDING) return false;
+        if (phase == Phase.GRACE && source.getEntity() instanceof ServerPlayer) return false;
+        if (quell && source.getEntity() instanceof ServerPlayer attacker && attacker != player
+                && districts.same(attacker.getUUID(), player.getUUID())) return false; // no hurting your partner
+        hazards.onMuttHit(source.getEntity(), player); // snakebites, tracker jacker venom...
+        return true;
+    }
+
+    public boolean allowDeath(LivingEntity entity, DamageSource source, float amount) {
+        if (phase == Phase.IDLE || !(entity instanceof ServerPlayer player) || !alive.contains(player.getUUID())) return true;
+        ServerPlayer killer = source.getEntity() instanceof ServerPlayer k && k != player ? k : null;
+        if (killer == null && player.getKillCredit() instanceof ServerPlayer credited && credited != player) killer = credited;
+        eliminate(player, source.getLocalizedDeathMessage(player), killer);
+        return false; // we handle the "death" ourselves: no death screen, straight to spectator
+    }
+
+    public void onDisconnect(ServerPlayer player) {
+        if (phase == Phase.IDLE) return;
+        if (alive.contains(player.getUUID())) {
+            eliminate(player, Component.literal(player.getScoreboardName() + " fled the arena"), null);
+        }
+    }
+
+    public void onJoin(ServerPlayer player) {
+        UUID id = player.getUUID();
+        if (phase == Phase.IDLE || phase == Phase.VOTING || phase == Phase.REAPING) {
+            if (needsReset.remove(id)) {
+                prepare(player, GameType.SURVIVAL);
+            }
+            if (config.lobbyBuilt && config.lobbyOnJoin) sendToLobby(player);
+            return;
+        }
+        if (!alive.contains(id)) {
+            sponsors.grant(id, config.sponsorStartPoints);
+            if (config.nonParticipantsSpectate) makeSpectator(player);
+            player.sendSystemMessage(Msg.info("A Block Games match is in progress. Sponsor a tribute with /hg sponsor."));
+        }
+    }
+
+    private void eliminate(ServerPlayer player, Component deathMessage, ServerPlayer killer) {
+        UUID id = player.getUUID();
+        if (!alive.remove(id)) return;
+
+        if (killer != null && alive.contains(killer.getUUID())) {
+            int k = kills.merge(killer.getUUID(), 1, Integer::sum);
+            sidebar.setKills(server, sidebarName(killer.getUUID()), k);
+        }
+        sidebar.remove(server, sidebarName(id));
+        frozenAt.remove(id);
+        fallen.add(names.get(id));
+        stats.died(id, names.get(id), alive.size() + 1);
+        if (killer != null) stats.kill(killer.getUUID(), killer.getScoreboardName());
+
+        player.getInventory().dropAll();
+        player.setHealth(player.getMaxHealth());
+        player.removeAllEffects();
+        player.clearFire();
+        player.setGameMode(GameType.SPECTATOR);
+        sponsors.grant(id, config.sponsorStartPoints);
+
+        broadcast(Msg.with(deathMessage.copy().withStyle(ChatFormatting.RED)));
+        broadcast(Msg.info(alive.size() + (alive.size() == 1 ? " tribute remains." : " tributes remain.")));
+        cannon();
+        Msg.title(player, Component.literal("ELIMINATED").withStyle(ChatFormatting.RED, ChatFormatting.BOLD),
+                Component.literal("Placed #" + (alive.size() + 1) + ". Sponsor someone with /hg sponsor").withStyle(ChatFormatting.GRAY), 5, 60, 15);
+
+        checkWin();
+    }
+
+    private void cannon() {
+        soundAll(SoundEvents.LIGHTNING_BOLT_THUNDER, 0.7f, 1.6f);
+    }
+
+    private void checkWin() {
+        if (phase == Phase.ENDING || phase == Phase.IDLE) return;
+        if (quell) {
+            if (startedDistricts < 2) return; // only one district: runs until /hg stop
+            Set<Integer> left = new HashSet<>();
+            for (UUID id : alive) left.add(districts.of(id));
+            if (left.size() > 1) return;
+        } else {
+            if (startedWith < 2) return; // solo test games run until /hg stop
+            if (alive.size() > 1) return;
+        }
+        winners.clear();
+        winners.addAll(alive);
+        for (UUID w : winners) {
+            stats.won(w, names.get(w));
+            ServerPlayer p = server.getPlayerList().getPlayer(w);
+            if (p != null) p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, crown());
+        }
+        stats.save();
+        setPhase(Phase.ENDING);
+        shrinking = false;
+        frozenAt.clear();
+        fallen.stop(level);
+
+        Component title;
+        Component subtitle;
+        if (winners.isEmpty()) {
+            title = Component.literal("NO VICTOR").withStyle(ChatFormatting.GRAY, ChatFormatting.BOLD);
+            subtitle = Component.literal("The arena claimed everyone").withStyle(ChatFormatting.GRAY);
+        } else if (winners.size() == 1) {
+            UUID w = winners.get(0);
+            title = Component.literal(names.get(w)).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD);
+            subtitle = Component.literal("is the victor of The Block Games! (" + kills.getOrDefault(w, 0) + " kills)")
+                    .withStyle(ChatFormatting.YELLOW);
+        } else {
+            int d = districts.of(winners.get(0));
+            List<String> who = new ArrayList<>();
+            for (UUID w : winners) who.add(names.get(w));
+            title = Component.literal("DISTRICT " + d + " WINS").withStyle(Districts.colour(d), ChatFormatting.BOLD);
+            subtitle = Component.literal(String.join(" & ", who) + " are the victors!").withStyle(ChatFormatting.YELLOW);
+        }
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) Msg.title(p, title, subtitle, 10, 100, 20);
+        broadcast(Msg.with(title.copy().append(Component.literal(" ").append(subtitle))));
+        soundAll(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
+    }
+
+    // ------------------------------------------------------------------ stop / cleanup
+
+    /** Ends the match immediately and restores the world. */
+    public void stop() {
+        if (phase == Phase.IDLE) return;
+        broadcast(Msg.bad("The match was stopped."));
+        if (phase == Phase.VOTING || phase == Phase.REAPING) {
+            setPhase(Phase.IDLE); // nothing was set up yet
+            return;
+        }
+        finish();
+    }
+
+    public void shutdown() {
+        training.cancelAll();
+        stats.save();
+        if (phase == Phase.VOTING || phase == Phase.REAPING) setPhase(Phase.IDLE);
+        if (phase != Phase.IDLE) finish();
+    }
+
+    private void finish() {
+        // Restore blocks in reverse order (chests first, then what was under them).
+        List<Map.Entry<BlockPos, BlockState>> entries = new ArrayList<>(changedBlocks.entrySet());
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            BlockPos pos = entries.get(i).getKey();
+            if (level.getBlockEntity(pos) instanceof Container container) container.clearContent();
+            level.setBlock(pos, entries.get(i).getValue(), 3);
+        }
+        changedBlocks.clear();
+        chests.clear();
+        hazards.cleanup();
+        sabotage.stop(level);
+        fallen.stop(level);
+        fallen.clear();
+        parachutes.clear();
+        if (quell) districts.removeTeams(server);
+        quell = false;
+        if (wasPeaceful) {
+            server.setDifficulty(Difficulty.PEACEFUL, true);
+            wasPeaceful = false;
+        }
+
+        // Clear dropped loot in the arena.
+        double r = radius + 16;
+        AABB box = new AABB(centerX - r, level.getMinY(), centerZ - r, centerX + r, level.getMaxY(), centerZ + r);
+        for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, box, e -> true)) item.discard();
+
+        WorldBorder border = level.getWorldBorder();
+        border.setCenter(savedBorderX, savedBorderZ);
+        border.setSize(savedBorderSize);
+        shrinking = false;
+
+        sidebar.destroy(server);
+
+        for (UUID id : participants) {
+            ServerPlayer p = server.getPlayerList().getPlayer(id);
+            if (p == null) {
+                needsReset.add(id);
+                continue;
+            }
+            prepare(p, GameType.SURVIVAL);
+            if (config.lobbyBuilt) sendToLobby(p);
+            else teleport(p, centerX + 0.5, centerY + 1, centerZ + 0.5, p.getYRot(), 0f);
+            if (winners.contains(id)) p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, crown()); // victors keep the crown
+        }
+        stats.save();
+
+        alive.clear();
+        participants.clear();
+        frozenAt.clear();
+        sponsors.clear();
+        arena = null;
+        setPhase(Phase.IDLE);
+    }
+
+    // ------------------------------------------------------------------ arena building
+
+    /** Starts building an arena ("paradise" or "classic") around the command source. Returns an error or null. */
+    public String buildArena(CommandSourceStack source, String style) {
+        if (phase != Phase.IDLE) return "Stop the match before building the arena.";
+        if (builder != null) return "The arena is already being built.";
+        ServerLevel lvl = source.getLevel();
+        Vec3 pos = source.getPosition();
+        int cx = (int) Math.floor(pos.x), cz = (int) Math.floor(pos.z);
+        int baseY = Math.max(lvl.getMinY() + 40, (int) Math.floor(pos.y) - 1);
+        int r = config.arenaRadius;
+        if (baseY + 70 > lvl.getMaxY()) return "Too high up: stand lower so the mountain fits under the build limit.";
+
+        ArenaLayout layout = new ArenaLayout(cx, cz, baseY, r, style);
+        for (ArenaLayout other : config.layouts()) { // arenas can't overlap
+            if (other.style.equals(layout.style)) continue; // rebuilding the same style replaces it
+            double gap = Math.hypot(other.cx - cx, other.cz - cz) - other.radius - r;
+            if (gap < 16) {
+                return "Too close to " + other.displayName() + " arena (at " + other.cx + ", " + other.cz + "). Move at least "
+                        + (int) Math.ceil(16 - gap) + " blocks further away, or forget it first with /hg arena forget " + other.style + ".";
+            }
+        }
+        MinecraftServer srv = source.getServer();
+        builder = new ArenaBuilder(srv, lvl, layout, () -> {
+            HGConfig.ArenaRecord rec = new HGConfig.ArenaRecord();
+            rec.style = layout.style; rec.x = cx; rec.z = cz; rec.baseY = baseY; rec.radius = r;
+            config.arenas.put(layout.style, rec);
+            config.activeArena = layout.style;
+            config.save();
+            String ready = switch (layout.style) {
+                case ArenaLayout.CLASSIC -> "The arena is ready: a forest, a lake, an open field and a golden horn. Let the games begin.";
+                case ArenaLayout.FIRST -> "The Capitol Arena stands ready: an open field, concrete stands, locked gates. Nowhere to hide.";
+                case ArenaLayout.TENTH -> "The bombed Capitol Arena is ready: craters, rubble, and tunnels underneath. Mind the snakes.";
+                case ArenaLayout.CLOCK -> "The clock arena is ready: a saltwater lake, a jungle, and a horror for every hour. Tick, tock.";
+                default -> "The arena is ready. It looks like paradise. Everything in it wants you dead.";
+            };
+            srv.getPlayerList().broadcastSystemMessage(Msg.with(Component.literal(ready)
+                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)), false);
+        });
+        srv.getPlayerList().broadcastSystemMessage(Msg.info("The Gamemakers are building the arena (radius " + r
+                + "). Expect some lag for a few seconds."), false);
+        return null;
+    }
+
+    /** Stops using an arena for matches (the terrain stays). Returns false if there's no such arena. */
+    public boolean forgetArena(String style) {
+        if (config.arenas.remove(style) == null) return false;
+        if (style.equals(config.activeArena)) config.activeArena = "";
+        config.save();
+        return true;
+    }
+
+    public boolean useArena(String style) {
+        if (!config.arenas.containsKey(style)) return false;
+        config.activeArena = style;
+        config.save();
+        return true;
+    }
+
+    public List<String> arenaInfo() {
+        List<String> lines = new ArrayList<>();
+        if (config.arenas.isEmpty()) {
+            lines.add("No arenas built. In a fresh world: /hg arena build <first|tenth|paradise|classic|clock> confirm");
+            return lines;
+        }
+        ArenaLayout active = config.activeLayout();
+        for (ArenaLayout a : config.layouts()) {
+            lines.add(a.style + ": " + a.displayName() + " at " + a.cx + ", " + a.baseY + ", " + a.cz + " (radius " + a.radius + ")"
+                    + (active != null && active.style.equals(a.style) ? "  <- used when there's no vote" : ""));
+        }
+        lines.add("Voting " + (config.arenaVoting ? "on" : "off") + ", hazards " + (config.arenaHazards ? "on" : "off") + ".");
+        return lines;
+    }
+
+    // ------------------------------------------------------------------ /event
+
+    public static final List<String> EVENTS = List.of(
+            "volcano", "butterflies", "squirrels", "birds", "porcupine", "trackerjackers", "firewall", "hounds", "bombs", "snakes",
+            "lightning", "bloodrain", "fog", "monkeys", "jabberjays", "wave",
+            "feast", "refill", "border", "deathmatch", "glitch", "endgrace", "fallen");
+
+    /** Sets off an event right now. Returns an error message, or null on success. */
+    public String runEvent(String event) {
+        if (phase != Phase.GRACE && phase != Phase.BATTLE) {
+            return phase == Phase.IDLE ? "No match is running. Start one with /hg start."
+                    : "Events can only be set off during the main part of a match (not the countdown, deathmatch or ending).";
+        }
+        boolean paradiseOnly = List.of("volcano", "butterflies", "squirrels", "birds", "porcupine").contains(event);
+        boolean clockOnly = List.of("lightning", "bloodrain", "fog", "monkeys", "jabberjays", "wave").contains(event);
+        if (clockOnly && (arena == null || !arena.isClock())) return "That horror belongs to the 75th Games clock arena.";
+        boolean arenaOnly = paradiseOnly || List.of("glitch", "trackerjackers", "firewall", "hounds", "bombs", "snakes").contains(event);
+        if (arenaOnly && arena == null) return "That event needs a built arena (/hg arena build confirm).";
+        if (paradiseOnly && !arena.isParadise()) return "That event only exists in the paradise arena.";
+
+        if (arenaOnly && sabotage.glitching()) return "The arena is offline right now. Wait for the backup generator.";
+
+        switch (event) {
+            case "volcano" -> {
+                if (hazards.erupting()) return "The volcano is already erupting.";
+                hazards.startEruption(this);
+            }
+            case "butterflies" -> hazards.spawnMuttWave(this, gameTicks, true);
+            case "squirrels" -> hazards.spawnMuttWave(this, gameTicks, false);
+            case "feast" -> {
+                feastWarned = true;
+                feastSpawned = true;
+                spawnFeast();
+            }
+            case "refill" -> {
+                refilled = true;
+                refillChests();
+            }
+            case "border" -> {
+                borderStarted = true;
+                startShrink(level.getWorldBorder().getSize(), config.borderFinalSize, config.borderShrinkDurationSeconds);
+                broadcast(Msg.bad("The arena is shrinking! Head for the centre."));
+            }
+            case "deathmatch" -> startDeathmatch();
+            case "glitch" -> sabotage.startGlitch(this);
+            case "snakes" -> hazards.releaseSnakes(this, arena, gameTicks);
+            case "birds" -> hazards.releaseBirds(this, gameTicks);
+            case "porcupine" -> hazards.releasePorcupine(this, gameTicks);
+            case "lightning" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.LIGHTNING, gameTicks);
+            case "bloodrain" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.BLOOD_RAIN, gameTicks);
+            case "fog" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.FOG, gameTicks);
+            case "monkeys" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.MONKEYS, gameTicks);
+            case "jabberjays" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.JABBERJAYS, gameTicks);
+            case "wave" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.WAVE, gameTicks);
+            case "trackerjackers" -> hazards.releaseTrackerJackers(this, gameTicks);
+            case "firewall" -> hazards.startFireWall(this, arena);
+            case "hounds" -> hazards.releaseHounds(this, arena, gameTicks, arena.isClassic());
+            case "bombs" -> hazards.bombard(this, arena, gameTicks);
+            case "fallen" -> {
+                if (fallen.active()) return "The fallen are already being shown.";
+                if (sabotage.glitching()) return "The arena is offline right now.";
+                if (!fallen.start(this)) return "No tributes have fallen since the last showing.";
+            }
+            case "endgrace" -> {
+                if (phase != Phase.GRACE) return "The grace period is already over.";
+                setPhase(Phase.BATTLE);
+                broadcast(Msg.bad("The Gamemakers have cut the grace period short. PvP is enabled!"));
+                soundAll(SoundEvents.WITHER_SPAWN, 0.4f, 1.2f);
+            }
+            default -> {
+                return "Unknown event. Try: " + String.join(", ", EVENTS);
+            }
+        }
+        return null;
+    }
+
+    /** Rebuilds just the cornucopia in the built arena (swaps the old horn for the pavilion). */
+    public String rebuildCornucopia(CommandSourceStack source) {
+        if (config.arenas.isEmpty()) return "No arena built yet.";
+        if (phase != Phase.IDLE) return "Stop the match first.";
+        if (builder != null) return "The arena is still being built.";
+        for (ArenaLayout a : config.layouts()) {
+            if (a.isStadium()) continue; // the stadiums have no cornucopia structure
+            new ArenaBuilder(source.getServer(), source.getLevel(), a, () -> {}).rebuildCornucopia();
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ lobby, training, stats, the crown
+
+    /** Builds the lobby at the command source's position. */
+    public void buildLobby(CommandSourceStack source) {
+        Vec3 pos = source.getPosition();
+        int x = (int) Math.floor(pos.x), y = (int) Math.floor(pos.y) - 1, z = (int) Math.floor(pos.z);
+        Lobby.build(source.getLevel(), x, y, z);
+        config.lobbyBuilt = true;
+        config.lobbyX = x;
+        config.lobbyY = y;
+        config.lobbyZ = z;
+        config.save();
+    }
+
+    public void sendToLobby(ServerPlayer p) {
+        if (!config.lobbyBuilt) return;
+        ServerLevel target = server != null ? server.overworld() : (ServerLevel) p.level();
+        p.teleportTo(target, config.lobbyX + 0.5, config.lobbyY + 1, config.lobbyZ + 0.5, Set.<Relative>of(), p.getYRot(), 0f, true);
+        p.resetFallDistance();
+    }
+
+    public String train(ServerPlayer p) {
+        if (phase != Phase.IDLE && phase != Phase.VOTING) return "Training happens between matches.";
+        if (isAlive(p.getUUID())) return "You're in the arena!";
+        return training.start(p, config.trainingSeconds);
+    }
+
+    public Integer trainingScore(UUID id) { return training.score(id); }
+
+    /** Sponsor gift cost for a tribute: a training score of 9+ makes gifts 1 point cheaper. */
+    public int giftCost(UUID tribute, int base) {
+        Integer score = training.score(tribute);
+        return score != null && score >= 9 ? Math.max(1, base - 1) : base;
+    }
+
+    public Stats stats() { return stats; }
+
+    /** The Victor's Crown: a shining golden helmet. */
+    private static ItemStack crown() {
+        ItemStack crown = new ItemStack(Items.GOLDEN_HELMET);
+        crown.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                Component.literal("Victor's Crown").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+        crown.set(net.minecraft.core.component.DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+        return crown;
+    }
+
+    /** Fireworks around the victors. */
+    private void victoryFireworks() {
+        String[] colours = {"[I;15778903,16777215]", "[I;14692394,15778903]", "[I;6143215,16777215]"};
+        for (UUID w : winners) {
+            ServerPlayer p = server.getPlayerList().getPlayer(w);
+            if (p == null) continue;
+            double angle = rnd.nextDouble() * Math.PI * 2;
+            double x = p.getX() + Math.cos(angle) * 6, z = p.getZ() + Math.sin(angle) * 6;
+            String cmd = String.format(java.util.Locale.ROOT,
+                    "summon firework_rocket %.1f %.1f %.1f {LifeTime:%d,FireworksItem:{id:\"minecraft:firework_rocket\",count:1,"
+                            + "components:{\"minecraft:fireworks\":{flight_duration:1,explosions:[{shape:\"large_ball\",colors:%s,has_trail:true,has_twinkle:true}]}}}}",
+                    x, p.getY() + 1, z, 25 + rnd.nextInt(15), colours[rnd.nextInt(colours.length)]);
+            try {
+                server.getCommands().performPrefixedCommand(
+                        server.createCommandSourceStack().withLevel(level).withSuppressedOutput(), cmd);
+            } catch (Exception ignored) {
+                // fireworks are only decoration
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ for ArenaHazards
+
+    ServerLevel level() { return level; }
+    MinecraftServer server() { return server; }
+    int gameSeconds() { return gameSeconds; }
+
+    List<ServerPlayer> aliveTributes() {
+        List<ServerPlayer> list = new ArrayList<>();
+        for (UUID id : alive) {
+            ServerPlayer p = server.getPlayerList().getPlayer(id);
+            if (p != null) list.add(p);
+        }
+        return list;
+    }
+
+    void broadcastMsg(Component message) { broadcast(message); }
+
+    /** Places a block and remembers what was there, so it is put back after the match. */
+    void placeRecorded(BlockPos pos, BlockState state) { place(pos, state); }
+
+    void suspendHazards() { hazards.cleanup(); }
+
+    void stopFallen() { fallen.stop(level); }
+
+    /** Sends a sponsor gift down on a parachute near the tribute. */
+    public void sendGift(ServerPlayer target, ItemStack gift) {
+        parachutes.drop(level, target, target.getScoreboardName(), gift, rnd);
+    }
+
+    // ------------------------------------------------------------------ districts
+
+    public void chooseDistrict(ServerPlayer player, int d) {
+        districts.choose(player.getUUID(), d);
+    }
+
+    public Integer chosenDistrict(UUID id) {
+        return districts.chosen(id);
+    }
+
+    private String sidebarName(UUID id) {
+        String name = names.get(id);
+        if (!quell || name == null) return name;
+        return "D" + districts.of(id) + " " + name;
+    }
+
+    // ------------------------------------------------------------------ sabotage hooks
+
+    public InteractionResult onUseBlock(Player player, InteractionHand hand, BlockHitResult hit) {
+        if (!(player instanceof ServerPlayer sp)) return InteractionResult.PASS;
+        BlockPos clicked = hit.getBlockPos();
+
+        // Lobby signs
+        String action = Lobby.actionAt(config, clicked);
+        if (action != null) {
+            lobbyAction(sp, action);
+            return InteractionResult.SUCCESS;
+        }
+
+        ItemStack held = player.getItemInHand(hand);
+        boolean igniter = held.is(Items.FLINT_AND_STEEL) || held.is(Items.FIRE_CHARGE);
+
+        // Burning a path through the ladybug hedge (during a match in the paradise arena)
+        if (igniter && this.arena != null && this.arena.isParadise() && isAlive(sp.getUUID())
+                && this.arena.isHedge(clicked.getX(), clicked.getZ())) {
+            BlockState st = level.getBlockState(clicked);
+            if (st.is(Blocks.FLOWERING_AZALEA_LEAVES) || st.is(Blocks.AZALEA_LEAVES)) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        for (int dy = -1; dy <= 3; dy++) {
+                            BlockPos b = clicked.offset(dx, dy, dz);
+                            BlockState bs = level.getBlockState(b);
+                            if (bs.is(Blocks.FLOWERING_AZALEA_LEAVES) || bs.is(Blocks.AZALEA_LEAVES)) place(b, Blocks.AIR.defaultBlockState());
+                        }
+                    }
+                }
+                level.sendParticles(ParticleTypes.FLAME, clicked.getX() + 0.5, clicked.getY() + 1, clicked.getZ() + 0.5, 60, 1.2, 1.5, 1.2, 0.02);
+                level.sendParticles(ParticleTypes.LARGE_SMOKE, clicked.getX() + 0.5, clicked.getY() + 2, clicked.getZ() + 0.5, 20, 1, 1.5, 1, 0.02);
+                Msg.sound(sp, SoundEvents.FIRECHARGE_USE, 1f, 1f);
+                hazards.burnLadybugs(clicked.getX(), clicked.getY(), clicked.getZ(), 6);
+                return InteractionResult.SUCCESS;
+            }
+        }
+
+        ArenaLayout arena = null; // the paradise arena whose tank chamber was clicked, if any
+        for (ArenaLayout a : config.layouts()) {
+            if (a.isParadise() && (clicked.equals(Sabotage.fuse(a)) || a.inChamber(clicked.getX(), clicked.getY(), clicked.getZ()))) arena = a;
+        }
+        if (arena == null) return InteractionResult.PASS;
+        if (!clicked.equals(Sabotage.fuse(arena))) {
+            // No lighting fires anywhere else in the chamber: it would set the TNT off for real.
+            if (igniter && arena.inChamber(clicked.getX(), clicked.getY(), clicked.getZ())) {
+                sp.sendSystemMessage(Msg.info("Too damp down here to start a fire. Try lighting the fuse itself."));
+                return InteractionResult.FAIL;
+            }
+            return InteractionResult.PASS;
+        }
+        if (phase != Phase.IDLE && sp.level() != level) return InteractionResult.PASS;
+        return sabotage.onUseFuse(this, arena, sp, player.getItemInHand(hand));
+    }
+
+    /** Survival players can't dig into a tank chamber or break the lobby signs. */
+    public boolean allowBreak(Player player, BlockPos pos) {
+        if (player.isCreative()) return true;
+        if (Lobby.actionAt(config, pos) != null) return false;
+        for (ArenaLayout a : config.layouts()) {
+            if (a.inChamber(pos.getX(), pos.getY(), pos.getZ())) return false;
+        }
+        return true;
+    }
+
+    private void lobbyAction(ServerPlayer p, String action) {
+        if (action.startsWith("kit:")) {
+            String kit = action.substring(4);
+            if (isRunning() && isAlive(p.getUUID())) { p.sendSystemMessage(Msg.bad("Too late, the games have begun.")); return; }
+            chooseKit(p, kit);
+            Kits.Kit k = Kits.get(kit);
+            p.sendSystemMessage(Msg.good("Kit selected: " + kit + (k != null ? " (" + k.description() + ")" : "")));
+            return;
+        }
+        switch (action) {
+            case "join" -> {
+                if (isRunning() && phase != Phase.VOTING) { p.sendSystemMessage(Msg.bad("A match is already running. You can still sponsor tributes.")); return; }
+                if (join(p)) broadcast(Msg.good(p.getScoreboardName() + " volunteered as tribute! (" + lobby.size() + " in lobby)"));
+                else p.sendSystemMessage(Msg.info("You're already in the lobby."));
+            }
+            case "leave" -> p.sendSystemMessage(leave(p) ? Msg.good("You left the lobby.") : Msg.info("You aren't in the lobby."));
+            case "train" -> {
+                String err = train(p);
+                if (err != null) p.sendSystemMessage(Msg.bad(err));
+            }
+            case "stats" -> {
+                Stats.Record r = stats.get(p.getUUID(), p.getScoreboardName());
+                p.sendSystemMessage(Msg.info("You: " + r.wins + " wins, " + r.kills + " kills, " + r.games + " games."));
+                int i = 1;
+                for (Stats.Record t : stats.top("wins", 5)) {
+                    p.sendSystemMessage(Msg.info("#" + (i++) + " " + t.name + ": " + t.wins + " wins, " + t.kills + " kills"));
+                }
+            }
+            default -> {}
+        }
+    }
+
+    void playAll(SoundEvent sound, float volume, float pitch) { soundAll(sound, volume, pitch); }
+
+    // ------------------------------------------------------------------ helpers
+
+    private void setPhase(Phase next) {
+        phase = next;
+        phaseTicks = 0;
+    }
+
+    private void prepare(ServerPlayer p, GameType mode) {
+        p.setGameMode(mode);
+        p.getInventory().clearContent();
+        p.removeAllEffects();
+        p.clearFire();
+        p.setHealth(p.getMaxHealth());
+        p.getFoodData().setFoodLevel(20);
+        p.getFoodData().setSaturation(5.0f);
+        p.resetFallDistance();
+    }
+
+    private void makeSpectator(ServerPlayer p) {
+        participants.add(p.getUUID());
+        p.setGameMode(GameType.SPECTATOR);
+        teleport(p, centerX + 0.5, centerY + 15, centerZ + 0.5, p.getYRot(), 45f);
+    }
+
+    private void teleport(ServerPlayer p, double x, double y, double z, float yaw, float pitch) {
+        p.teleportTo(level, x, y, z, Set.<Relative>of(), yaw, pitch, true);
+        p.resetFallDistance();
+    }
+
+    /** Pedestal mines: anyone who steps off before the gong is blown up. */
+    private void checkMines() {
+        for (Map.Entry<UUID, Vec3> entry : new ArrayList<>(frozenAt.entrySet())) {
+            ServerPlayer p = server.getPlayerList().getPlayer(entry.getKey());
+            if (p == null) continue;
+            Vec3 at = entry.getValue();
+            double dx = p.getX() - at.x, dz = p.getZ() - at.z;
+            if (dx * dx + dz * dz <= 0.5) continue; // jumping on the spot is fine
+            frozenAt.remove(entry.getKey());
+            level.sendParticles(ParticleTypes.EXPLOSION_EMITTER, at.x, at.y, at.z, 1, 0, 0, 0, 0);
+            level.sendParticles(ParticleTypes.LARGE_SMOKE, at.x, at.y + 0.5, at.z, 30, 0.8, 0.8, 0.8, 0.05);
+            soundAll(SoundEvents.DRAGON_FIREBALL_EXPLODE, 1f, 0.8f);
+            place(BlockPos.containing(at.x, at.y - 1, at.z), Blocks.AIR.defaultBlockState()); // the pedestal is gone
+            eliminate(p, Component.literal(p.getScoreboardName() + " stepped off their pedestal too early and was blown up"), null);
+        }
+    }
+
+    /** Keeps frozen players on their pedestal, letting them look around. */
+    private void enforceFreeze() {
+        for (Map.Entry<UUID, Vec3> entry : frozenAt.entrySet()) {
+            ServerPlayer p = server.getPlayerList().getPlayer(entry.getKey());
+            if (p == null) continue;
+            Vec3 at = entry.getValue();
+            double dx = p.getX() - at.x, dz = p.getZ() - at.z;
+            if (dx * dx + dz * dz > 0.04 || Math.abs(p.getY() - at.y) > 1.2) {
+                p.teleportTo(level, at.x, at.y, at.z, Set.of(Relative.X_ROT, Relative.Y_ROT), 0f, 0f, true);
+            }
+        }
+    }
+
+    private BlockPos surface(int x, int z) {
+        int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+        return new BlockPos(x, y, z);
+    }
+
+    private void place(BlockPos pos, BlockState state) {
+        BlockPos key = pos.immutable();
+        changedBlocks.putIfAbsent(key, level.getBlockState(key));
+        level.setBlock(key, state, 3);
+    }
+
+    private void placeChest(BlockPos pos, LootTables.Tier tier) {
+        placeChest(pos, tier, Double.NaN);
+    }
+
+    /** Places a loot chest; with an angle, it faces outward from the centre so its front is on show. */
+    private void placeChest(BlockPos pos, LootTables.Tier tier, double angle) {
+        BlockState state = Blocks.CHEST.defaultBlockState();
+        if (!Double.isNaN(angle)) {
+            double cx = Math.cos(angle), cz = Math.sin(angle);
+            Direction facing = Math.abs(cx) >= Math.abs(cz)
+                    ? (cx >= 0 ? Direction.EAST : Direction.WEST)
+                    : (cz >= 0 ? Direction.SOUTH : Direction.NORTH);
+            state = state.setValue(ChestBlock.FACING, facing);
+        }
+        place(pos, state);
+        if (level.getBlockEntity(pos) instanceof Container container) {
+            LootTables.fill(container, tier, rnd);
+            chests.add(pos.immutable());
+        }
+    }
+
+    private void broadcast(Component message) {
+        server.getPlayerList().broadcastSystemMessage(message, false);
+    }
+
+    private void soundAll(SoundEvent sound, float volume, float pitch) {
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            Msg.sound(p, sound, volume, pitch);
+        }
+    }
+
+    private void soundAll(Holder<SoundEvent> sound, float volume, float pitch) {
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            Msg.sound(p, sound, volume, pitch);
+        }
+    }
+
+    private void updateActionBars() {
+        String phaseName = switch (phase) {
+            case GRACE, BATTLE -> sabotage.glitching() ? "ARENA OFFLINE"
+                    : (phase == Phase.GRACE ? "Grace " + Msg.time(config.gracePeriodSeconds - gameSeconds) : nextEvent());
+            case DEATHMATCH -> "DEATHMATCH";
+            default -> "";
+        };
+        int borderSize = (int) Math.round(level.getWorldBorder().getSize());
+        Component bar = Component.literal(phaseName).withStyle(phase == Phase.GRACE ? ChatFormatting.GREEN : ChatFormatting.RED)
+                .append(Component.literal("  |  ").withStyle(ChatFormatting.DARK_GRAY))
+                .append(Component.literal(alive.size() + " alive").withStyle(ChatFormatting.YELLOW))
+                .append(Component.literal("  |  ").withStyle(ChatFormatting.DARK_GRAY))
+                .append(Component.literal("Border " + borderSize).withStyle(shrinking ? ChatFormatting.RED : ChatFormatting.AQUA));
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            if (alive.contains(p.getUUID())) {
+                Msg.actionBar(p, bar);
+            } else {
+                Msg.actionBar(p, bar.copy().append(Component.literal("  |  ").withStyle(ChatFormatting.DARK_GRAY))
+                        .append(Component.literal(sponsors.points(p.getUUID()) + " sponsor pts").withStyle(ChatFormatting.LIGHT_PURPLE)));
+            }
+        }
+    }
+
+    private String nextEvent() {
+        if (!refilled) return "Refill in " + Msg.time(config.chestRefillAtSeconds - gameSeconds);
+        if (!feastSpawned) return "Feast in " + Msg.time(config.feastAtSeconds - gameSeconds);
+        if (!borderStarted) return "Border in " + Msg.time(config.borderShrinkAtSeconds - gameSeconds);
+        return "Deathmatch in " + Msg.time(config.deathmatchAtSeconds - gameSeconds);
+    }
+
+    /** One-line status for /hg status. */
+    public String status() {
+        if (phase == Phase.IDLE) return "No match running. " + lobby.size() + " in the lobby.";
+        return "Phase: " + phase + ", " + alive.size() + "/" + startedWith + " tributes alive, "
+                + Msg.time(gameSeconds) + " elapsed." + (quell ? " Quarter Quell (" + startedDistricts + " districts)." : "");
+    }
+
+    public String nameOf(UUID id) {
+        return names.get(id);
+    }
+}

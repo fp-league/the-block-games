@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "hungergames",
+  "version": "${version}",
+  "name": "The Block Games",
+  "description": "A complete survival games battle royale: five themed arenas, exploding pedestals, loot, the feast, mutts, sponsors, a shrinking border and a deathmatch. Server-side only: vanilla clients can join.",
+  "authors": [
+    "You"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.hungergames.HungerGamesMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "icon": "assets/hungergames/icon.png",
+  "contact": {}
+}
