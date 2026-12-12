@@ -358,7 +358,11 @@ public class GameManager {
         parachutes.clear();
 
         // Quarter Quell: pair tributes into districts (partners get neighbouring pedestals)
-        quell = config.quarterQuell;
+        quell = config.quarterQuell && tributes.size() > config.districtSize; // needs at least 2 districts
+        if (config.quarterQuell && !quell) {
+            broadcast(Msg.info("Not enough tributes for a Quarter Quell (need " + (config.districtSize + 1)
+                    + "+), so it's every tribute for themselves this time."));
+        }
         if (quell) {
             districts.assign(tributes, config.districtSize, rnd);
             startedDistricts = districts.count();
@@ -580,6 +584,7 @@ public class GameManager {
         }
 
         updateActionBars();
+        sweepAlive();
         checkWin();
     }
 
@@ -789,16 +794,15 @@ public class GameManager {
     }
 
     private void checkWin() {
-        if (phase == Phase.ENDING || phase == Phase.IDLE) return;
-        if (quell) {
-            if (startedDistricts < 2) return; // only one district: runs until /hg stop
+        if (phase == Phase.ENDING || phase == Phase.IDLE || phase == Phase.VOTING || phase == Phase.REAPING) return;
+        if (startedWith < 2) return; // solo test games run until /hg stop
+        boolean over = alive.size() <= 1; // one tribute left always ends it
+        if (!over && quell && startedDistricts >= 2) {
             Set<Integer> left = new HashSet<>();
             for (UUID id : alive) left.add(districts.of(id));
-            if (left.size() > 1) return;
-        } else {
-            if (startedWith < 2) return; // solo test games run until /hg stop
-            if (alive.size() > 1) return;
+            over = left.size() <= 1; // or one district left in a Quarter Quell
         }
+        if (!over) return;
         winners.clear();
         winners.addAll(alive);
         for (UUID w : winners) {
@@ -1309,6 +1313,28 @@ public class GameManager {
     private void teleport(ServerPlayer p, double x, double y, double z, float yaw, float pitch) {
         p.teleportTo(level, x, y, z, Set.<Relative>of(), yaw, pitch, true);
         p.resetFallDistance();
+    }
+
+    /**
+     * Safety net: a tribute who has left the server, died without the mod catching it, or been switched
+     * to spectator mode is no longer in the game.
+     */
+    private void sweepAlive() {
+        for (UUID id : new ArrayList<>(alive)) {
+            ServerPlayer p = server.getPlayerList().getPlayer(id);
+            if (p == null) {
+                alive.remove(id);
+                frozenAt.remove(id);
+                sidebar.remove(server, sidebarName(id));
+                fallen.add(names.get(id));
+                stats.died(id, names.get(id), alive.size() + 1);
+                broadcast(Msg.with(Component.literal(names.getOrDefault(id, "A tribute") + " is gone from the arena").withStyle(ChatFormatting.RED)));
+                broadcast(Msg.info(alive.size() + (alive.size() == 1 ? " tribute remains." : " tributes remain.")));
+                cannon();
+            } else if (p.isSpectator() || p.isDeadOrDying()) {
+                eliminate(p, Component.literal(p.getScoreboardName() + " left the arena"), null);
+            }
+        }
     }
 
     /** Pedestal mines: anyone who steps off before the gong is blown up. */
