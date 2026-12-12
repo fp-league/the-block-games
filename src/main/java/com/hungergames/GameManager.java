@@ -94,6 +94,7 @@ public class GameManager {
     private ServerLevel pendingLevel;
     private Vec3 pendingPos;
     private final List<UUID> reapIds = new ArrayList<>();
+    private final Map<UUID, Integer> toSpectate = new HashMap<>(); // eliminated, switching to spectator next tick
     private int startedDistricts;
 
     // Players
@@ -512,6 +513,7 @@ public class GameManager {
     public void tick(MinecraftServer server) {
         if (builder != null && builder.tick()) builder = null;
         training.tick(server, config.trainingSeconds);
+        if (!toSpectate.isEmpty()) switchToSpectators(server);
         if (phase == Phase.IDLE) return;
         this.server = server;
         phaseTicks++;
@@ -719,6 +721,7 @@ public class GameManager {
 
     public boolean allowDamage(LivingEntity entity, DamageSource source, float amount) {
         if (training.onDamage(entity, source)) return false; // training dummies count the hit and take no damage
+        if (entity instanceof ServerPlayer sp && toSpectate.containsKey(sp.getUUID())) return false; // just eliminated
         if (phase == Phase.IDLE || !(entity instanceof ServerPlayer player) || !alive.contains(player.getUUID())) return true;
         if (phase == Phase.COUNTDOWN || phase == Phase.DEATHMATCH_COUNTDOWN || phase == Phase.ENDING) return false;
         if (phase == Phase.GRACE && source.getEntity() instanceof ServerPlayer) return false;
@@ -729,6 +732,10 @@ public class GameManager {
     }
 
     public boolean allowDeath(LivingEntity entity, DamageSource source, float amount) {
+        if (entity instanceof ServerPlayer sp && toSpectate.containsKey(sp.getUUID())) {
+            sp.setHealth(sp.getMaxHealth());
+            return false;
+        }
         if (phase == Phase.IDLE || !(entity instanceof ServerPlayer player) || !alive.contains(player.getUUID())) return true;
         ServerPlayer killer = source.getEntity() instanceof ServerPlayer k && k != player ? k : null;
         if (killer == null && player.getKillCredit() instanceof ServerPlayer credited && credited != player) killer = credited;
@@ -777,7 +784,11 @@ public class GameManager {
         player.setHealth(player.getMaxHealth());
         player.removeAllEffects();
         player.clearFire();
-        player.setGameMode(GameType.SPECTATOR);
+        player.stopRiding();
+        player.setDeltaMovement(Vec3.ZERO);
+        // Switch to spectator on the next tick, outside Minecraft's damage handling: doing it in the middle
+        // of a fatal hit could leave the player's game frozen. They're protected from damage until then.
+        toSpectate.put(id, 1);
         sponsors.grant(id, config.sponsorStartPoints);
 
         broadcast(Msg.with(deathMessage.copy().withStyle(ChatFormatting.RED)));
@@ -785,6 +796,7 @@ public class GameManager {
         cannon();
         Msg.title(player, Component.literal("ELIMINATED").withStyle(ChatFormatting.RED, ChatFormatting.BOLD),
                 Component.literal("Placed #" + (alive.size() + 1) + ". Sponsor someone with /hg sponsor").withStyle(ChatFormatting.GRAY), 5, 60, 15);
+        player.sendSystemMessage(Msg.info("You're spectating now: fly with space and shift, or click a tribute to watch through their eyes."));
 
         checkWin();
     }
@@ -908,6 +920,7 @@ public class GameManager {
         alive.clear();
         participants.clear();
         frozenAt.clear();
+        toSpectate.clear();
         sponsors.clear();
         arena = null;
         setPhase(Phase.IDLE);
@@ -1334,6 +1347,24 @@ public class GameManager {
             } else if (p.isSpectator() || p.isDeadOrDying()) {
                 eliminate(p, Component.literal(p.getScoreboardName() + " left the arena"), null);
             }
+        }
+    }
+
+    private void switchToSpectators(MinecraftServer server) {
+        for (UUID id : new ArrayList<>(toSpectate.keySet())) {
+            int wait = toSpectate.get(id) - 1;
+            if (wait > 0) { toSpectate.put(id, wait); continue; }
+            toSpectate.remove(id);
+            ServerPlayer p = server.getPlayerList().getPlayer(id);
+            if (p == null || alive.contains(id)) continue;
+            if (phase == Phase.IDLE) continue; // the match ended meanwhile; finish() already reset them
+            p.setHealth(p.getMaxHealth());
+            p.setGameMode(GameType.SPECTATOR);
+            p.onUpdateAbilities(); // make sure their game knows they can fly
+            // a fresh position update unsticks the player's game, lifted a little off the ground
+            ServerLevel lvl = (ServerLevel) p.level();
+            p.teleportTo(lvl, p.getX(), p.getY() + 1.5, p.getZ(), Set.<Relative>of(), p.getYRot(), p.getXRot(), true);
+            p.resetFallDistance();
         }
     }
 
