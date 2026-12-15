@@ -32,7 +32,7 @@ public class FallenDisplay {
     };
 
     /** 5x7 pixel font, rows top to bottom, '#' = lit. */
-    private static final Map<Character, String> FONT = new HashMap<>();
+    static final Map<Character, String> FONT = new HashMap<>(); // also used to write on the Capitol's big screen
     static {
         FONT.put('A', ".###.#...##...#######...##...##...#");
         FONT.put('B', "####.#...##...#####.#...##...#####.");

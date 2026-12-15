@@ -32,8 +32,11 @@ Tributes scoring 9 or more get sponsor gifts 1 point cheaper. Anyone who doesn't
 **The 50th Games, two more horrors.** Touch the flowering hedge and a ladybug swarm pours out. Burn a path with
 flint and steel (it grows back after the match). The porcupine mutt is tough and its quills are poison (`/event porcupine`).
 
-**The lobby.** `/hg lobby build` makes a round platform where you stand, with clickable signs: Join, Leave,
-Train, Stats and one per kit. Players return there after each match, and new arrivals between matches land there too.
+**The Capitol hub.** `/hg lobby build confirm` builds the Capitol around you (86 blocks each way, in its own
+space away from the arenas): the City Circle plaza with a fountain and the clickable signs (Join, Leave, Train,
+Stats and one per kit), the President's mansion with a gold dome and a giant screen, the parade avenue with its
+red carpet up to the glass Training Center, gardens, six bright skyscrapers, and red-and-gold Capitol banners
+everywhere. Players return there after each match, and new arrivals between matches land there too.
 `/hg lobby tp` takes you there.
 
 **Edit the loot.** `config/hungergames-loot.json` (created on first launch) lists every chest item per tier:

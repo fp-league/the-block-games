@@ -75,6 +75,7 @@ public class GameManager {
 
     // Built arena
     private ArenaBuilder builder;
+    private CapitolBuilder capitolBuilder;
     private ArenaLayout arena; // non-null while a match runs in the built arena
     private final ArenaHazards hazards = new ArenaHazards();
     private final Sabotage sabotage = new Sabotage();
@@ -179,7 +180,7 @@ public class GameManager {
     /** /hg start: runs the arena vote (if 2+ arenas), then the reaping, then the match. Returns an error or null. */
     public String start(CommandSourceStack source) {
         if (phase != Phase.IDLE) return "A game is already running. Use /hg stop first.";
-        if (builder != null) return "The arena is still being built. Hang on!";
+        if (builder != null || capitolBuilder != null) return "Something is still being built. Hang on!";
         server = source.getServer();
         pendingLevel = source.getLevel();
         pendingPos = source.getPosition();
@@ -512,6 +513,7 @@ public class GameManager {
 
     public void tick(MinecraftServer server) {
         if (builder != null && builder.tick()) builder = null;
+        if (capitolBuilder != null && capitolBuilder.tick()) capitolBuilder = null;
         training.tick(server, config.trainingSeconds);
         if (!toSpectate.isEmpty()) switchToSpectators(server);
         if (phase == Phase.IDLE) return;
@@ -1090,22 +1092,38 @@ public class GameManager {
 
     // ------------------------------------------------------------------ lobby, training, stats, the crown
 
-    /** Builds the lobby at the command source's position. */
-    public void buildLobby(CommandSourceStack source) {
+    /** Builds the Capitol hub around the command source. Returns an error or null. */
+    public String buildCapitol(CommandSourceStack source) {
+        if (capitolBuilder != null || builder != null) return "Something is already being built. Hang on!";
+        if (phase != Phase.IDLE) return "Stop the match first.";
         Vec3 pos = source.getPosition();
         int x = (int) Math.floor(pos.x), y = (int) Math.floor(pos.y) - 1, z = (int) Math.floor(pos.z);
-        Lobby.build(source.getLevel(), x, y, z);
-        config.lobbyBuilt = true;
-        config.lobbyX = x;
-        config.lobbyY = y;
-        config.lobbyZ = z;
-        config.save();
+        for (ArenaLayout a : config.layouts()) {
+            double gap = Math.hypot(a.cx - x, a.cz - z) - a.radius - CapitolPlan.RADIUS;
+            if (gap < 16) return "Too close to " + a.displayName() + " arena. Move at least " + (int) Math.ceil(16 - gap) + " blocks further away.";
+        }
+        if (y + 70 > source.getLevel().getMaxY()) return "Too high up: stand lower so the towers fit.";
+        MinecraftServer srv = source.getServer();
+        capitolBuilder = new CapitolBuilder(srv, source.getLevel(), x, y, z, () -> {
+            config.lobbyBuilt = true;
+            config.lobbyX = x;
+            config.lobbyY = y;
+            config.lobbyZ = z;
+            config.save();
+            srv.getPlayerList().broadcastSystemMessage(Msg.with(Component.literal(
+                    "Welcome to the Capitol! This is the hub now: players come here between matches.")
+                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)), false);
+        });
+        srv.getPlayerList().broadcastSystemMessage(Msg.info("Building the Capitol (" + CapitolPlan.RADIUS
+                + " blocks around). Expect some lag for a few seconds."), false);
+        return null;
     }
 
     public void sendToLobby(ServerPlayer p) {
         if (!config.lobbyBuilt) return;
         ServerLevel target = server != null ? server.overworld() : (ServerLevel) p.level();
-        p.teleportTo(target, config.lobbyX + 0.5, config.lobbyY + 1, config.lobbyZ + 0.5, Set.<Relative>of(), p.getYRot(), 0f, true);
+        // arrive on the City Circle, south of the fountain, facing the mansion
+        p.teleportTo(target, config.lobbyX + 0.5, config.lobbyY + 1, config.lobbyZ + CapitolPlan.SPAWN_DZ + 0.5, Set.<Relative>of(), 180f, 0f, true);
         p.resetFallDistance();
     }
 

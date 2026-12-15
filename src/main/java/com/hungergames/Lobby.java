@@ -14,8 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The lobby: a round platform where players wait between matches, with a ring of signs to click:
- * Join, Leave, Train, Stats and one per kit.
+ * The lobby's clickable signs: Join, Leave, Train, Stats and one per kit, in a ring around the centre
+ * of the Capitol's City Circle (see CapitolBuilder).
  */
 public final class Lobby {
     private Lobby() {}
@@ -81,7 +81,11 @@ public final class Lobby {
             for (int h = 1; h <= 2; h++) level.setBlock(new BlockPos(lx, y + h, lz), Blocks.POLISHED_DEEPSLATE.defaultBlockState(), 3);
             level.setBlock(new BlockPos(lx, y + 3, lz), Blocks.LANTERN.defaultBlockState(), 3);
         }
-        // The signs, facing the centre
+        placeSigns(level, cx, y, cz);
+    }
+
+    /** The clickable signs in a ring around the centre, facing it. Floor at y. */
+    public static void placeSigns(ServerLevel level, int cx, int y, int cz) {
         for (SignSpot s : signs()) {
             BlockPos pos = new BlockPos(cx + s.dx(), y + 1, cz + s.dz());
             double yaw = Math.toDegrees(Math.atan2(s.dx(), -s.dz())); // facing back towards the centre

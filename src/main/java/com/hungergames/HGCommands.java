@@ -246,10 +246,13 @@ public final class HGCommands {
                                         }))))
                 .then(Commands.literal("lobby")
                         .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-                        .then(Commands.literal("build").executes(ctx -> {
-                            game.buildLobby(ctx.getSource());
-                            return ok(ctx, "Lobby built here. Players come back here after each match.");
-                        }))
+                        .then(Commands.literal("build")
+                                .executes(ctx -> fail(ctx, "This builds the Capitol hub here, reshaping the land within "
+                                        + CapitolPlan.RADIUS + " blocks of you. Run /hg lobby build confirm to go ahead."))
+                                .then(Commands.literal("confirm").executes(ctx -> {
+                                    String err = game.buildCapitol(ctx.getSource());
+                                    return err == null ? 1 : fail(ctx, err);
+                                })))
                         .then(Commands.literal("tp").executes(ctx -> {
                             if (!game.config().lobbyBuilt) return fail(ctx, "No lobby built yet: /hg lobby build");
                             game.sendToLobby(ctx.getSource().getPlayerOrException());
@@ -345,7 +348,7 @@ public final class HGCommands {
                 "/hg stats [player], /hg top [wins|kills|games] - stats and leaderboard",
                 "Ops: /hg start, /hg stop, /hg setcenter, /hg radius <n>, /hg reload",
                 "Ops: /hg settings, /hg set <setting> <value>",
-                "Ops: /hg lobby build, /hg arena use <arena>, /hg arena voting <true/false>",
+                "Ops: /hg lobby build confirm (the Capitol hub), /hg arena use <arena>, /hg arena voting <true/false>",
                 "Ops: /hg arena build <first|tenth|paradise|classic|clock> confirm, /hg arena cornucopia, /hg arena hazards <true/false>, /hg arena forget",
                 "Ops: /event <volcano|butterflies|squirrels|feast|refill|border|deathmatch|birds|trackerjackers|firewall|hounds|bombs|snakes|...> (Tab shows all)"
         };
