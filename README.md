@@ -35,7 +35,7 @@ flint and steel (it grows back after the match). The porcupine mutt is tough and
 **The Capitol hub.** `/hg lobby build confirm` builds the Capitol around you (86 blocks each way, in its own
 space away from the arenas): the City Circle plaza with a fountain and the clickable signs (Join, Leave, Train,
 Stats and one per kit), the President's mansion with a gold dome and a giant screen, the parade avenue with its
-red carpet up to the glass Training Center, gardens, six bright skyscrapers, and red-and-gold Capitol banners
+red carpet up to the glass Training Center, gardens, six bright skyscrapers, a whole city of flats, round glass towers, shops with stripy awnings and stepped pyramids, and red-and-gold Capitol banners
 everywhere. Players return there after each match, and new arrivals between matches land there too.
 `/hg lobby tp` takes you there.
 

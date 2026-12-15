@@ -74,6 +74,191 @@ public final class CapitolPlan {
         int[][] towers = {{-46, -16, 34}, {46, -16, 40}, {-54, 22, 30}, {54, 22, 44}, {-34, 52, 28}, {34, 52, 36}};
         String[] colours = {"pink", "cyan", "lime", "magenta", "orange", "purple"};
         for (int i = 0; i < towers.length; i++) skyscraper(s, towers[i][0], towers[i][1], towers[i][2], colours[i]);
+        city(s, towers);
+    }
+
+    // ------------------------------------------------------------ the rest of the city
+
+    private static final String[] CITY_COLOURS = {"pink", "cyan", "lime", "magenta", "orange", "purple", "yellow", "light_blue", "red", "blue"};
+
+    /** True if a building of this footprint (plus a street round it) would hit something already there. */
+    private static boolean blocked(int cx, int cz, int hx, int hz, int[][] towers) {
+        int m = 3; // keep a street free all round
+        for (int x = cx - hx - m; x <= cx + hx + m; x += 1) {
+            for (int z = cz - hz - m; z <= cz + hz + m; z += 1) {
+                if (dist(x, z) > RADIUS - 3) return true;           // off the edge
+                if (dist(x, z) < 42) return true;                   // gardens and plaza
+                if (Math.abs(x) <= 12 && z > 18) return true;       // avenue and Training Center
+                if (Math.abs(x) <= 30 && z < -36 && z > -72) return true; // mansion and screen
+                if (Math.abs(x) <= 7 && z < 0) return true;         // the mansion path
+                for (int[] t : towers) if (Math.abs(x - t[0]) <= 6 && Math.abs(z - t[1]) <= 6) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Fills every free plot round the plaza with a mix of buildings, so the Capitol looks lived in. */
+    private static void city(Sink s, int[][] towers) {
+        java.util.List<int[]> placed = new java.util.ArrayList<>();
+        for (int pass = 0; pass < 2; pass++) // landmarks (round towers, pyramids) first, then fill in
+        for (int gx = -80; gx <= 80; gx += 4) {
+            for (int gz = -80; gz <= 80; gz += 4) {
+                int r = hash(gx, gz, 4242);
+                int type = r % 5;
+                if (pass == 0 && type != 2 && type != 4) continue;
+                if (pass == 0 && (r / 3) % 3 != 0) continue; // only a few landmarks
+                int hx = 3 + (r / 5) % 3, hz = 3 + (r / 15) % 3;
+                if (type == 2) { hx = 4 + (r / 5) % 2; hz = hx; }          // round towers are round
+                if (type == 3) { hx = Math.max(hx, 4); hz = 2 + (r / 15) % 2; } // shop rows are long and thin
+                if (type == 3 && (r / 45) % 2 == 0) { int t = hx; hx = hz; hz = t; }
+                if (type == 4) { hx = 4 + (r / 5) % 2; hz = hx; }
+                boolean clash = false;
+                for (int[] p : placed) {
+                    if (Math.abs(gx - p[0]) <= hx + p[2] + 4 && Math.abs(gz - p[1]) <= hz + p[3] + 3) { clash = true; break; }
+                }
+                if (clash || blocked(gx, gz, hx, hz, towers)) continue;
+                placed.add(new int[]{gx, gz, hx, hz});
+                String colour = CITY_COLOURS[(r / 7) % CITY_COLOURS.length];
+                int far = (int) dist(gx, gz); // taller towards the edge of the city
+                switch (type) {
+                    case 0, 1 -> apartments(s, gx, gz, hx, hz, 10 + (r / 90) % 10 + (far - 40) / 4, colour);
+                    case 2 -> roundTower(s, gx, gz, hx, 22 + (r / 90) % 16 + (far - 40) / 3, colour);
+                    case 3 -> shops(s, gx, gz, hx, hz, r);
+                    default -> ziggurat(s, gx, gz, hx, colour);
+                }
+            }
+        }
+        // trees and lamps along the streets between the buildings
+        for (int x = -82; x <= 82; x += 6) {
+            for (int z = -82; z <= 82; z += 6) {
+                int r = hash(x, z, 777);
+                if (r % 3 != 0 || blocked(x, z, 0, 0, towers)) continue;
+                boolean free = true;
+                for (int[] p : placed) if (Math.abs(x - p[0]) <= p[2] + 2 && Math.abs(z - p[1]) <= p[3] + 2) { free = false; break; }
+                if (!free) continue;
+                if (r % 2 == 0) blossom(s, x, z, r);
+                else {
+                    for (int y = 1; y <= 4; y++) s.set(x, y, z, "polished_andesite");
+                    s.set(x, 5, z, "lantern");
+                }
+            }
+        }
+    }
+
+    /** A block of flats: coloured floors, rows of windows, a door facing the plaza and a garden on the roof. */
+    private static void apartments(Sink s, int cx, int cz, int hx, int hz, int height, String colour) {
+        height = Math.max(8, height - height % 4);
+        int doorX = Math.abs(cx) >= Math.abs(cz) ? cx - Integer.signum(cx) * hx : cx;
+        int doorZ = Math.abs(cx) >= Math.abs(cz) ? cz : cz - Integer.signum(cz) * hz;
+        for (int x = cx - hx; x <= cx + hx; x++) {
+            for (int z = cz - hz; z <= cz + hz; z++) {
+                boolean ex = Math.abs(x - cx) == hx, ez = Math.abs(z - cz) == hz;
+                if (!ex && !ez) {
+                    for (int y = 4; y < height; y += 4) s.set(x, y, z, "white_concrete"); // floors inside
+                    continue;
+                }
+                for (int y = 1; y <= height; y++) {
+                    if (x == doorX && z == doorZ && y <= 2) continue;
+                    int along = ex ? z - cz : x - cz;
+                    String b;
+                    if (ex && ez) b = "white_concrete";
+                    else if (y % 4 == 0) b = colour + "_concrete";
+                    else if (y % 4 != 1 && Math.floorMod(along, 2) == 0) b = "glass";
+                    else b = colour + "_terracotta";
+                    s.set(x, y, z, b);
+                }
+            }
+        }
+        if (Math.abs(doorX - cx) == hx) { s.set(doorX, 3, doorZ, "gold_block"); }
+        else s.set(doorX, 3, doorZ, "gold_block");
+        for (int x = cx - hx; x <= cx + hx; x++) {
+            for (int z = cz - hz; z <= cz + hz; z++) {
+                boolean edge = Math.abs(x - cx) == hx || Math.abs(z - cz) == hz;
+                s.set(x, height + 1, z, edge ? "smooth_quartz" : "grass_block");
+                if (edge) s.set(x, height + 2, z, "white_concrete");
+                else if (hash(x, z, 31) % 4 == 0) s.set(x, height + 2, z, "azalea_leaves");
+            }
+        }
+    }
+
+    /** A round glass tower with white bands and a gold tip. */
+    private static void roundTower(Sink s, int cx, int cz, int r, int height, String colour) {
+        for (int x = -r; x <= r; x++) {
+            for (int z = -r; z <= r; z++) {
+                double d = dist(x, z);
+                if (d > r + 0.4) continue;
+                boolean wall = d > r - 0.6;
+                for (int y = 1; y <= height; y++) {
+                    if (wall) s.set(cx + x, y, cz + z, y % 5 == 0 ? "white_concrete" : colour + "_stained_glass");
+                    else if (y % 5 == 0) s.set(cx + x, y, cz + z, "white_concrete");
+                }
+                s.set(cx + x, height + 1, cz + z, "white_concrete");
+            }
+        }
+        // a narrowing top
+        for (int step = 1; step < r; step++) {
+            int rr = r - step;
+            for (int x = -rr; x <= rr; x++) {
+                for (int z = -rr; z <= rr; z++) {
+                    if (dist(x, z) <= rr + 0.4) s.set(cx + x, height + 1 + step, cz + z, step % 2 == 1 ? colour + "_concrete" : "white_concrete");
+                }
+            }
+        }
+        int top = height + r;
+        for (int y = top; y <= top + 4; y++) s.set(cx, y, cz, "gold_block");
+        s.set(cx, top + 5, cz, "end_rod");
+    }
+
+    /** A low row of shops with glass fronts and stripy awnings. */
+    private static void shops(Sink s, int cx, int cz, int hx, int hz, int r) {
+        String[] awnings = {"red", "yellow", "light_blue", "lime", "pink", "orange"};
+        String a1 = awnings[r % awnings.length], a2 = "white";
+        int height = 6;
+        for (int x = cx - hx; x <= cx + hx; x++) {
+            for (int z = cz - hz; z <= cz + hz; z++) {
+                boolean ex = Math.abs(x - cx) == hx, ez = Math.abs(z - cz) == hz;
+                if (ex || ez) {
+                    for (int y = 1; y <= height; y++) {
+                        String b = (ex && ez) || y >= 5 ? "smooth_quartz" : y == 1 ? "quartz_bricks" : "glass";
+                        boolean door = y <= 2 && ((ez && Math.floorMod(x - cx, 4) == 0) || (ex && Math.floorMod(z - cz, 4) == 0)) && !(ex && ez);
+                        if (!door) s.set(x, y, z, b);
+                    }
+                }
+                s.set(x, height + 1, z, ex || ez ? "gold_block" : "smooth_quartz");
+            }
+        }
+        // stripy awnings sticking out one block on every side
+        for (int x = cx - hx - 1; x <= cx + hx + 1; x++) {
+            for (int z = cz - hz - 1; z <= cz + hz + 1; z++) {
+                boolean out = Math.abs(x - cx) == hx + 1 || Math.abs(z - cz) == hz + 1;
+                if (!out) continue;
+                if (Math.abs(x - cx) == hx + 1 && Math.abs(z - cz) == hz + 1) continue;
+                s.set(x, 4, z, (Math.floorMod(x + z, 2) == 0 ? a1 : a2) + "_wool");
+            }
+        }
+        // a sign-like gold strip and potted trees on top
+        s.set(cx, height + 2, cz, "azalea_leaves");
+    }
+
+    /** A stepped pyramid in Capitol colours with glass stripes. */
+    private static void ziggurat(Sink s, int cx, int cz, int half, String colour) {
+        int y = 1;
+        for (int h = half; h >= 1; h--) {
+            for (int layer = 0; layer < 3; layer++, y++) {
+                for (int x = -h; x <= h; x++) {
+                    for (int z = -h; z <= h; z++) {
+                        boolean edge = Math.abs(x) == h || Math.abs(z) == h;
+                        if (!edge && layer < 2) continue;
+                        String b = layer == 1 && edge && Math.abs(x) != Math.abs(z) ? colour + "_stained_glass"
+                                : layer == 2 ? "white_concrete" : colour + "_concrete";
+                        s.set(cx + x, y, cz + z, b);
+                    }
+                }
+            }
+        }
+        s.set(cx, y, cz, "gold_block");
+        s.set(cx, y + 1, cz, "gold_block");
+        s.set(cx, y + 2, cz, "end_rod");
     }
 
     private static void fountain(Sink s) {
