@@ -69,8 +69,8 @@ public class CapitolBuilder {
             say("Ground done. Putting up " + parts.size() + " buildings...");
         }
         CapitolPlan.Sink sink = (dx, dy, dz, block) -> set(cx + dx, y + dy, cz + dz, state(block));
-        long stopAt = System.nanoTime() + GameManager.buildMillis * 1_000_000L;
-        while (partIndex < parts.size() && System.nanoTime() < stopAt) parts.get(partIndex++).accept(sink);
+        long partsStopAt = System.nanoTime() + GameManager.buildMillis * 1_000_000L;
+        while (partIndex < parts.size() && System.nanoTime() < partsStopAt) parts.get(partIndex++).accept(sink);
         int done = partIndex * 100 / parts.size();
         if (done / 20 != lastBuildingPercent / 20 && partIndex < parts.size()) {
             lastBuildingPercent = done;
