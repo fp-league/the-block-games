@@ -60,7 +60,8 @@ public class ArenaBuilder {
     /** Does one tick of work. Returns true when the arena is finished. */
     public boolean tick() {
         int budget = stage == 0 ? 300 : 500; // big trees make decoration heavier
-        while (budget-- > 0) {
+        long stopAt = System.nanoTime() + GameManager.buildMillis * 1_000_000L; // stop early if the tick is getting long
+        while (budget-- > 0 && (budget % 8 != 0 || System.nanoTime() < stopAt)) {
             if (index >= total) {
                 index = 0;
                 stage++;

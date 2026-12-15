@@ -511,7 +511,13 @@ public class GameManager {
 
     // ------------------------------------------------------------------ ticking
 
+    /** Milliseconds per tick the builders may use: less in low-lag mode so the server keeps up. */
+    static volatile int buildMillis = 25;
+    static volatile boolean lite = false;
+
     public void tick(MinecraftServer server) {
+        lite = config.lowLag;
+        buildMillis = config.lowLag ? 8 : 25;
         if (builder != null && builder.tick()) builder = null;
         if (capitolBuilder != null && capitolBuilder.tick()) capitolBuilder = null;
         training.tick(server, config.trainingSeconds);

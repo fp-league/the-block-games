@@ -71,6 +71,8 @@ public class HGConfig {
 
     // Arena hazards (only in the built arena)
     public boolean arenaHazards = true;
+    /** Low-lag mode for small or free servers: slower, gentler building and fewer mutts at once. */
+    public boolean lowLag = false;
     public int muttFirstAtSeconds = 120;     // 0 = no mutts
     public int muttIntervalSeconds = 130;    // alternates butterflies / squirrels
     public int muttLifetimeSeconds = 45;
@@ -185,11 +187,20 @@ public class HGConfig {
             "hasCenter", "centerX", "centerZ");
 
     /** Short names for the most used settings. */
-    public static final java.util.Map<String, String> ALIASES = java.util.Map.of(
-            "grace", "gracePeriodSeconds", "countdown", "countdownSeconds", "radius", "arenaRadius",
-            "minplayers", "minPlayers", "quell", "quarterQuell", "mines", "pedestalMines",
-            "chests", "lootChests", "cornucopia", "cornucopiaChests", "hazards", "arenaHazards",
-            "fallen", "fallenIntervalSeconds");
+    public static final java.util.Map<String, String> ALIASES = java.util.Map.ofEntries(
+            java.util.Map.entry("grace", "gracePeriodSeconds"),
+            java.util.Map.entry("countdown", "countdownSeconds"),
+            java.util.Map.entry("radius", "arenaRadius"),
+            java.util.Map.entry("minplayers", "minPlayers"),
+            java.util.Map.entry("quell", "quarterQuell"),
+            java.util.Map.entry("mines", "pedestalMines"),
+            java.util.Map.entry("chests", "lootChests"),
+            java.util.Map.entry("cornucopia", "cornucopiaChests"),
+            java.util.Map.entry("hazards", "arenaHazards"),
+            java.util.Map.entry("fallen", "fallenIntervalSeconds"),
+            java.util.Map.entry("lite", "lowLag"),
+            java.util.Map.entry("lowlag", "lowLag"),
+            java.util.Map.entry("lag", "lowLag"));
 
     /** Every setting /hg set can change, in file order. */
     public static java.util.List<String> settingNames() {

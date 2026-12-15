@@ -109,7 +109,7 @@ public class ArenaHazards {
         HGConfig config = game.config();
         boolean natural = config.arenaHazards; // when off, only /event hazards happen
 
-        if (natural && gameTicks % 2 == 0) forceField(level);
+        if (natural && gameTicks % (GameManager.lite ? 6 : 2) == 0) forceField(level);
         if (natural && arena.isParadise() && gameTicks % 10 == 0) {
             poison(game, level);
             hedge(game, arena, level, gameTicks);
@@ -206,6 +206,11 @@ public class ArenaHazards {
 
     private Mob spawn(ServerLevel level, EntityType<? extends Mob> type, Kind kind, Component name,
                       double x, double y, double z, ServerPlayer target, int expiresAt) {
+        if (GameManager.lite) { // low-lag mode: no more than 6 mutts alive at once
+            int alive = 0;
+            for (Mutt m : mutts) if (m.mob().isAlive()) alive++;
+            if (alive >= 6) return null;
+        }
         Mob mob = type.create(level, EntitySpawnReason.EVENT);
         if (mob == null) return null;
         mob.setPos(x, y, z);

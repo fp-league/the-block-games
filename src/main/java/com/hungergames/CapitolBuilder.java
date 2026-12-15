@@ -47,7 +47,8 @@ public class CapitolBuilder {
     /** One tick of work. Returns true when the Capitol is finished. */
     public boolean tick() {
         int budget = 400;
-        while (budget-- > 0 && index < total) {
+        long stopAt = System.nanoTime() + GameManager.buildMillis * 1_000_000L; // stop early if the tick is getting long
+        while (budget-- > 0 && (budget % 8 != 0 || System.nanoTime() < stopAt) && index < total) {
             int dx = index % side - CapitolPlan.RADIUS, dz = index / side - CapitolPlan.RADIUS;
             index++;
             if (dx * dx + dz * dz > CapitolPlan.RADIUS * CapitolPlan.RADIUS) continue;

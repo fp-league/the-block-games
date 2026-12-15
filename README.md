@@ -44,6 +44,12 @@ item id, min and max count, and weight. Edit it and run `/hg reload`.
 
 **Renamed** to The Block Games, with the logo as the mod's icon. `/bg` works as well as `/hg`.
 
+## Small or free servers
+
+Turn on low-lag mode with `/hg set lite true`. Arenas and the Capitol then build more slowly but without freezing
+the server, and no more than 6 mutts are alive at once. A smaller arena also helps: `/hg set radius 80` before
+`/hg arena build`.
+
 ## Build it
 
 You need **Java 21** (e.g. from adoptium.net).
