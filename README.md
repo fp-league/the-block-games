@@ -32,8 +32,8 @@ Tributes scoring 9 or more get sponsor gifts 1 point cheaper. Anyone who doesn't
 **The 50th Games, two more horrors.** Touch the flowering hedge and a ladybug swarm pours out. Burn a path with
 flint and steel (it grows back after the match). The porcupine mutt is tough and its quills are poison (`/event porcupine`).
 
-**The Capitol hub.** `/hg lobby build confirm` builds the Capitol around you (86 blocks each way, in its own
-space away from the arenas): the City Circle plaza with a fountain and the clickable signs (Join, Leave, Train,
+**The Capitol hub.** `/hg lobby build confirm` builds the Capitol around you (500 blocks across, in its own
+space away from the arenas; it takes a few minutes): the City Circle plaza with a fountain and the clickable signs (Join, Leave, Train,
 Stats and one per kit), the President's mansion with a gold dome and a giant screen, the parade avenue with its
 red carpet up to the glass Training Center, gardens, six bright skyscrapers, a whole city of flats, round glass towers, shops with stripy awnings and stepped pyramids, and red-and-gold Capitol banners
 everywhere. Players return there after each match, and new arrivals between matches land there too.
@@ -43,6 +43,12 @@ everywhere. Players return there after each match, and new arrivals between matc
 item id, min and max count, and weight. Edit it and run `/hg reload`.
 
 **Renamed** to The Block Games, with the logo as the mod's icon. `/bg` works as well as `/hg`.
+
+**The Dome.** `/hg arena build dome confirm` builds an original arena under a giant glass dome: a meadow in the
+middle with a glass-and-gold cornucopia, forest to the north, desert to the east, snow (with a frozen lake and a
+peak) to the south and jungle to the west. Every 90 seconds (`/hg set storms <s>`) a storm hits one biome: a
+sandstorm, a blizzard, monkey mutts or wolf mutts. Set them off with `/event sandstorm`, `blizzard`,
+`junglemutts` or `forestwolves`.
 
 ## Small or free servers
 

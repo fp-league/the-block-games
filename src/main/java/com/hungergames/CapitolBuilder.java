@@ -31,7 +31,10 @@ public class CapitolBuilder {
     private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
     private final Map<String, BlockState> states = new HashMap<>();
     private int index;
+    private java.util.List<java.util.function.Consumer<CapitolPlan.Sink>> parts; // the buildings, done a few per tick
+    private int partIndex;
     private int lastPercent = -1;
+    private int lastBuildingPercent = -1;
 
     public CapitolBuilder(MinecraftServer server, ServerLevel level, int cx, int y, int cz, Runnable onDone) {
         this.server = server;
@@ -57,11 +60,24 @@ public class CapitolBuilder {
         int percent = index * 100 / total;
         if (percent / 20 != lastPercent / 20 && percent < 100) {
             lastPercent = percent;
-            if (percent > 0) say("Building the Capitol... " + percent + "%");
+            if (percent > 0) say("Clearing the ground for the Capitol... " + percent + "%");
         }
         if (index < total) return false;
 
-        CapitolPlan.structures((dx, dy, dz, block) -> set(cx + dx, y + dy, cz + dz, state(block)));
+        if (parts == null) {
+            parts = CapitolPlan.parts();
+            say("Ground done. Putting up " + parts.size() + " buildings...");
+        }
+        CapitolPlan.Sink sink = (dx, dy, dz, block) -> set(cx + dx, y + dy, cz + dz, state(block));
+        long stopAt = System.nanoTime() + GameManager.buildMillis * 1_000_000L;
+        while (partIndex < parts.size() && System.nanoTime() < stopAt) parts.get(partIndex++).accept(sink);
+        int done = partIndex * 100 / parts.size();
+        if (done / 20 != lastBuildingPercent / 20 && partIndex < parts.size()) {
+            lastBuildingPercent = done;
+            if (done > 0) say("Buildings... " + done + "%");
+        }
+        if (partIndex < parts.size()) return false;
+
         Lobby.placeSigns(level, cx, y, cz);
         onDone.run();
         return true;

@@ -29,6 +29,13 @@ package com.hungergames;
  *   all round:  dense rolling forest of oak, birch and spruce right up to the force field
  *   north-east: a lake with a sandy shore, feeding a stream that runs south
  *   south-west: a small pond
+ *
+ * "dome" (an original arena):
+ *   the whole arena sits under a giant glass dome
+ *   centre:     a flat meadow with a glass-and-gold cornucopia on a quartz platform
+ *   north:      forest (big oaks, birch, a pond)      east: desert (dunes, cactus, an oasis)
+ *   south:      snow (spruce, a frozen lake, a peak)  west: jungle (giant trees, a lake)
+ *   every so often a storm sweeps one of the biomes: sandstorm, blizzard, monkeys or wolves
  */
 public final class ArenaLayout {
     public static final String PARADISE = "paradise";
@@ -36,6 +43,8 @@ public final class ArenaLayout {
     public static final String FIRST = "first";
     public static final String TENTH = "tenth";
     public static final String CLOCK = "clock";
+    public static final String DOME = "dome";
+    public static final int FOREST = 0, DESERT = 1, SNOW = 2, JUNGLE = 3, MEADOW = -1;
 
     public final int cx, cz, baseY, radius;
     public final String style;
@@ -45,7 +54,7 @@ public final class ArenaLayout {
         this.cz = cz;
         this.baseY = baseY;
         this.radius = radius;
-        if (CLASSIC.equals(style) || FIRST.equals(style) || TENTH.equals(style) || CLOCK.equals(style)) this.style = style;
+        if (CLASSIC.equals(style) || FIRST.equals(style) || TENTH.equals(style) || CLOCK.equals(style) || DOME.equals(style)) this.style = style;
         else this.style = PARADISE;
     }
 
@@ -58,6 +67,7 @@ public final class ArenaLayout {
     public boolean isStadium() { return FIRST.equals(style) || TENTH.equals(style); }
     public boolean isTenth() { return TENTH.equals(style); }
     public boolean isClock() { return CLOCK.equals(style); }
+    public boolean isDome() { return DOME.equals(style); }
 
     /** Where tributes start, clear of the cornucopia. */
     public int pedestalRadius() {
@@ -67,6 +77,7 @@ public final class ArenaLayout {
 
     /** Floor level (first air block) inside/around the cornucopia, where its chests go. */
     public int cornucopiaFloorY() {
+        if (isDome()) return baseY + 2; // on the quartz platform
         if (isParadise() || isClock()) return baseY + (isClock() ? 2 : 3);
         return baseY + 1;
     }
@@ -78,6 +89,7 @@ public final class ArenaLayout {
             case TENTH -> "the 10th Games";
             case CLASSIC -> "the 74th Games";
             case CLOCK -> "the 75th Games";
+            case DOME -> "the Dome";
             default -> "the 50th Games";
         };
     }
@@ -316,6 +328,7 @@ public final class ArenaLayout {
     }
 
     public boolean isBeach(int x, int z) {
+        if (isDome()) return !isWater(x, z) && domeWaterDist(x, z) <= 2.5 && biome(x, z) != SNOW;
         if (isClock()) return !isWater(x, z) && dist(x, z) <= beachOuter();
         if (!isClassic() || isWater(x, z)) return false;
         return lakeDist(x, z) <= lakeRadius() + 3.5 || pondDist(x, z) <= pondRadius() + 2.5;
@@ -349,6 +362,7 @@ public final class ArenaLayout {
 
     public boolean isWater(int x, int z) {
         if (isStadium()) return false;
+        if (isDome()) return domeWaterDist(x, z) <= 0;
         if (isClock()) {
             double d = dist(x, z);
             return d > islandRadius() && d <= lakeRadiusClock() && !isSpoke(x, z);
@@ -362,6 +376,7 @@ public final class ArenaLayout {
 
     /** How many blocks deep the water in a water column is. */
     public int waterDepth(int x, int z) {
+        if (isDome()) return 1 + (int) Math.round(Math.min(3, -domeWaterDist(x, z) / 3.0));
         if (isClock()) {
             double d = dist(x, z);
             double edge = Math.min(d - islandRadius(), lakeRadiusClock() - d); // shallow near the island and the shore
@@ -380,6 +395,7 @@ public final class ArenaLayout {
 
     public boolean inWoods(int x, int z) {
         if (isStadium()) return false;
+        if (isDome()) return biome(x, z) != MEADOW && biome(x, z) != DESERT && !isWater(x, z) && !isBeach(x, z);
         if (isClock()) return dist(x, z) > beachOuter() + 2;
         if (isClassic()) {
             double angle = Math.atan2(z - cz, x - cx);
@@ -395,6 +411,7 @@ public final class ArenaLayout {
     /** Height of the top solid block of a column (for water columns, the land level beside it). */
     public int height(int x, int z) {
         if (isStadium()) return stadiumHeight(x, z);
+        if (isDome()) return domeHeight(x, z);
         if (isClock()) return clockHeight(x, z);
         return isClassic() ? classicHeight(x, z) : paradiseHeight(x, z);
     }
@@ -482,6 +499,79 @@ public final class ArenaLayout {
     }
 
     // ------------------------------------------------------------ deterministic randomness
+
+    // ------------------------------------------------------------ the dome
+
+    public double domeHeightAt(double d) { return radius * 0.55; } // how tall the dome is at its centre
+
+    /** The glass dome's height above baseY at distance d from the centre (an ellipse). */
+    public int domeY(double d) {
+        if (d >= radius) return 0;
+        return (int) Math.floor(domeHeightAt(d) * Math.sqrt(1 - (d / radius) * (d / radius)));
+    }
+
+    /** Clockwise angle from north with a wavy edge, so the biomes don't meet in straight lines. */
+    private double biomeAngle(int x, int z) {
+        double a = Math.toDegrees(Math.atan2(x - cx, -(z - cz)));
+        double d = dist(x, z);
+        return (a + 360 + 9 * Math.sin(d / 13.0) + 4 * Math.sin(d / 5.0 + 1)) % 360;
+    }
+
+    /** Which biome a spot is in: FOREST (north), DESERT (east), SNOW (south), JUNGLE (west) or the central MEADOW. */
+    public int biome(int x, int z) {
+        double d = dist(x, z);
+        double angle = Math.atan2(z - cz, x - cx);
+        if (d < 30 + 4 * Math.sin(angle * 5)) return MEADOW;
+        double a = biomeAngle(x, z);
+        if (a >= 315 || a < 45) return FOREST;
+        if (a < 135) return DESERT;
+        if (a < 225) return SNOW;
+        return JUNGLE;
+    }
+
+    /** Centre of each biome's water: a pond, an oasis, a frozen lake and a jungle lake (as fractions of the radius). */
+    private static final double[][] DOME_WATER = {{0.0, -0.6, 0.11}, {0.58, 0.05, 0.08}, {-0.05, 0.6, 0.13}, {-0.6, -0.08, 0.13}};
+
+    /** Distance from the edge of the nearest water (negative inside it). */
+    public double domeWaterDist(int x, int z) {
+        double best = 1e9;
+        for (double[] w : DOME_WATER) {
+            double wx = cx + w[0] * radius, wz = cz + w[1] * radius, wr = w[2] * radius;
+            double wobble = 2 * Math.sin((x + z) / 7.0);
+            best = Math.min(best, Math.hypot(x - wx, z - wz) - wr - wobble);
+        }
+        return best;
+    }
+
+    /** Where the snowy peak stands, south-east of the frozen lake. */
+    public double peakDist(int x, int z) {
+        return Math.hypot(x - (cx + radius * 0.32), z - (cz + radius * 0.55));
+    }
+
+    private int domeHeight(int x, int z) {
+        double d = dist(x, z);
+        if (d > radius - 4) return baseY;
+        if (d < 26) return baseY; // flat meadow round the cornucopia
+        double rise = Math.min(1, (d - 26) / 14.0); // smooth out of the meadow
+        int b = biome(x, z);
+        double h = switch (b) {
+            case DESERT -> 3.5 * Math.sin(x * 0.09 + z * 0.03) * Math.cos(z * 0.07) + 2 * Math.sin((x - z) * 0.05) + 2;
+            case SNOW -> {
+                double pk = peakDist(x, z), pr = radius * 0.17;
+                double peak = pk < pr ? 28 * Math.pow(1 - pk / pr, 1.6) : 0;
+                yield 2 + 2.5 * Math.sin(x * 0.06) * Math.cos(z * 0.05) + peak;
+            }
+            case JUNGLE -> 2 + 3 * Math.sin(x * 0.11) * Math.sin(z * 0.09) + 1.5 * Math.cos((x + z) * 0.15);
+            case FOREST -> 1.5 + 2.5 * Math.sin(x * 0.07 + 1) * Math.cos(z * 0.06) + Math.sin(z * 0.13);
+            default -> 0;
+        };
+        // ease the edge down to the dome's foot
+        double edge = Math.min(1, (radius - 4 - d) / 10.0);
+        h *= rise * edge;
+        double wd = domeWaterDist(x, z);
+        if (wd < 4) h = Math.min(h, Math.max(0, wd)); // flat shores round the water
+        return baseY + (int) Math.round(Math.max(0, h));
+    }
 
     public static int hash(int x, int z, int salt) {
         long h = x * 341873128712L + z * 132897987541L + salt * 2654435761L;

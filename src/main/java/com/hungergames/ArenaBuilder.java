@@ -61,13 +61,17 @@ public class ArenaBuilder {
     public boolean tick() {
         int budget = stage == 0 ? 300 : 500; // big trees make decoration heavier
         long stopAt = System.nanoTime() + GameManager.buildMillis * 1_000_000L; // stop early if the tick is getting long
+        int stages = a.isDome() ? 3 : 2; // the dome arena has a third pass: the glass dome itself
         while (budget-- > 0 && (budget % 8 != 0 || System.nanoTime() < stopAt)) {
             if (index >= total) {
                 index = 0;
                 stage++;
                 if (stage == 1) {
                     say("Terrain done. Planting trees and flowers...");
+                } else if (stage < stages) {
+                    say("Raising the glass dome...");
                 } else {
+                    if (a.isDome()) buildDomeCornucopia();
                     if (a.isParadise()) {
                         buildCornucopia();
                         buildTankChamber();
@@ -89,9 +93,10 @@ public class ArenaBuilder {
             int z = a.cz - a.radius + index / side;
             index++;
             if (stage == 0) terrain(x, z);
-            else decorate(x, z);
+            else if (stage == 1) decorate(x, z);
+            else domeShell(x, z);
         }
-        int percent = (stage * 100 + index * 100 / total) / 2;
+        int percent = (stage * 100 + index * 100 / total) / stages;
         if (percent / 10 != lastPercent / 10) {
             lastPercent = percent;
             if (percent > 0 && percent < 100) say("Building the arena... " + percent + "%");
@@ -118,7 +123,8 @@ public class ArenaBuilder {
         for (int y = from; y <= to; y++) {
             BlockState state;
             if (y <= groundTop) state = solid(x, y, z, groundTop, h, water);
-            else if (water && y <= h - 1) state = Blocks.WATER.defaultBlockState();
+            else if (water && y <= h - 1) state = a.isDome() && y == h - 1 && a.biome(x, z) == ArenaLayout.SNOW
+                    ? Blocks.ICE.defaultBlockState() : Blocks.WATER.defaultBlockState();
             else state = Blocks.AIR.defaultBlockState();
             if (a.isStadium()) state = stadiumCarve(x, y, z, groundTop, state);
             set(x, y, z, state);
@@ -129,6 +135,7 @@ public class ArenaBuilder {
         int depth = top - y;
         int n = ArenaLayout.hash(x, y * 31 + z, 11);
         if (a.isStadium()) return stadiumSolid(x, z, depth, n);
+        if (a.isDome()) return domeSolid(x, z, depth, n, water, h);
 
         if (a.isRavine(x, z)) {
             return depth == 0 ? Blocks.BLACKSTONE.defaultBlockState()
@@ -262,6 +269,10 @@ public class ArenaBuilder {
         int h = a.height(x, z);
         int r = ArenaLayout.hash(x, z, 21);
 
+        if (a.isDome()) {
+            decorateDome(x, z, h, r);
+            return;
+        }
         if (a.isStadium()) {
             decorateStadium(x, z, h, r);
             return;
@@ -939,6 +950,10 @@ public class ArenaBuilder {
 
     /** Replaces the cornucopia in an arena that is already built. */
     public void rebuildCornucopia() {
+        if (a.isDome()) {
+            buildDomeCornucopia();
+            return;
+        }
         if (a.isClassic() || a.isClock()) {
             for (int x = a.cx - 23; x <= a.cx - 3; x++) {
                 for (int z = a.cz - 9; z <= a.cz + 9; z++) {
@@ -1027,6 +1042,191 @@ public class ArenaBuilder {
     }
 
     // ------------------------------------------------------------ helpers
+
+    // ------------------------------------------------------------ the dome arena
+
+    private BlockState domeSolid(int x, int z, int depth, int n, boolean water, int h) {
+        int biome = a.biome(x, z);
+        if (water) {
+            if (depth == 0) return biome == ArenaLayout.SNOW ? Blocks.GRAVEL.defaultBlockState()
+                    : n % 3 == 0 ? Blocks.CLAY.defaultBlockState() : Blocks.SAND.defaultBlockState();
+            return depth < 3 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
+        }
+        if (a.isBeach(x, z)) return depth < 3 ? Blocks.SAND.defaultBlockState() : Blocks.SANDSTONE.defaultBlockState();
+        switch (biome) {
+            case ArenaLayout.DESERT -> {
+                if (depth < 3) return n % 45 == 0 && depth == 0 ? Blocks.RED_SAND.defaultBlockState() : Blocks.SAND.defaultBlockState();
+                return depth < 6 ? Blocks.SANDSTONE.defaultBlockState() : Blocks.STONE.defaultBlockState();
+            }
+            case ArenaLayout.SNOW -> {
+                int rise = h - a.baseY;
+                if (rise > 12 && depth == 0 && n % 4 == 0) return Blocks.PACKED_ICE.defaultBlockState();
+                if (rise > 8 && depth > 0) return Blocks.STONE.defaultBlockState();
+                return depth == 0 ? Blocks.SNOW_BLOCK.defaultBlockState() : depth < 3 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
+            }
+            case ArenaLayout.JUNGLE -> {
+                if (depth == 0) return n % 9 == 0 ? Blocks.MOSS_BLOCK.defaultBlockState() : Blocks.GRASS_BLOCK.defaultBlockState();
+                return depth < 4 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
+            }
+            case ArenaLayout.FOREST -> {
+                if (depth == 0) return n % 11 == 0 ? Blocks.PODZOL.defaultBlockState() : Blocks.GRASS_BLOCK.defaultBlockState();
+                return depth < 4 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
+            }
+            default -> {
+                return depth == 0 ? Blocks.GRASS_BLOCK.defaultBlockState() : depth < 4 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
+            }
+        }
+    }
+
+    private void decorateDome(int x, int z, int h, int r) {
+        double d = a.dist(x, z);
+        if (d > a.radius - 6 || d < 10) return; // keep the cornucopia and the dome's foot clear
+        int biome = a.biome(x, z);
+        if (a.isWater(x, z)) {
+            if ((biome == ArenaLayout.FOREST || biome == ArenaLayout.JUNGLE) && r % 100 < 8) set(x, h, z, Blocks.LILY_PAD.defaultBlockState());
+            return;
+        }
+        if (!level.getBlockState(pos.set(x, h + 1, z)).isAir()) return; // a tree got here first
+        int roll = r % 1000;
+        boolean nearPedestals = Math.abs(d - a.pedestalRadius()) < 3;
+        if (nearPedestals) return;
+        switch (biome) {
+            case ArenaLayout.MEADOW -> {
+                if (d > 12 && roll < 60) set(x, h + 1, z, Blocks.SHORT_GRASS.defaultBlockState());
+                else if (d > 12 && roll < 80) set(x, h + 1, z, (r % 2 == 0 ? Blocks.CORNFLOWER : Blocks.OXEYE_DAISY).defaultBlockState());
+            }
+            case ArenaLayout.FOREST -> {
+                if (roll < 7) bigOak(x, h + 1, z, r, r % 3 == 0);
+                else if (roll < 22) tallBirch(x, h + 1, z, r);
+                else if (roll < 34) tree(x, h + 1, z, r);
+                else if (roll < 36) fallenLog(x, z, r, Blocks.OAK_LOG);
+                else if (roll < 180) set(x, h + 1, z, Blocks.SHORT_GRASS.defaultBlockState());
+                else if (roll < 200) set(x, h + 1, z, (r % 3 == 0 ? Blocks.POPPY : r % 3 == 1 ? Blocks.DANDELION : Blocks.LILY_OF_THE_VALLEY).defaultBlockState());
+                else if (roll < 215) set(x, h + 1, z, Blocks.SWEET_BERRY_BUSH.defaultBlockState());
+            }
+            case ArenaLayout.DESERT -> {
+                if (a.isBeach(x, z)) { // the oasis: palms and reeds
+                    if (roll < 25) jungleTree(x, h + 1, z, r);
+                    else if (roll < 120 && a.domeWaterDist(x, z) < 1.2) {
+                        for (int i = 1; i <= 2 + r % 2; i++) set(x, h + i, z, Blocks.SUGAR_CANE.defaultBlockState());
+                    }
+                    return;
+                }
+                if (roll < 6) { // cactus
+                    for (int i = 1; i <= 2 + r % 3; i++) set(x, h + i, z, Blocks.CACTUS.defaultBlockState());
+                } else if (roll < 22) set(x, h + 1, z, Blocks.DEAD_BUSH.defaultBlockState());
+                else if (roll < 24) { // a sandstone ruin pillar
+                    for (int i = 1; i <= 2 + r % 4; i++) set(x, h + i, z, (i == 1 ? Blocks.CHISELED_SANDSTONE : Blocks.CUT_SANDSTONE).defaultBlockState());
+                }
+            }
+            case ArenaLayout.SNOW -> {
+                int rise = h - a.baseY;
+                if (rise < 10 && roll < 20) megaSpruce(x, h + 1, z, r);
+                else if (rise < 14 && roll < 55) snowSpruce(x, h + 1, z, r);
+                else if (roll < 75 && rise < 10) set(x, h + 1, z, Blocks.SWEET_BERRY_BUSH.defaultBlockState());
+                if (level.getBlockState(pos.set(x, h + 1, z)).isAir() && !level.getBlockState(pos.set(x, h, z)).is(Blocks.PACKED_ICE)) {
+                    set(x, h + 1, z, Blocks.SNOW.defaultBlockState());
+                }
+            }
+            case ArenaLayout.JUNGLE -> {
+                if (roll < 9) megaJungle(x, h + 1, z, r);
+                else if (roll < 45) jungleTree(x, h + 1, z, r);
+                else if (roll < 52) { // bamboo
+                    for (int i = 1; i <= 4 + r % 6; i++) set(x, h + i, z, Blocks.BAMBOO.defaultBlockState());
+                } else if (roll < 56) set(x, h + 1, z, Blocks.MELON.defaultBlockState());
+                else if (roll < 330) set(x, h + 1, z, (r % 3 == 0 ? Blocks.FERN : Blocks.SHORT_GRASS).defaultBlockState());
+                else if (roll < 345) leafBush(x, h + 1, z);
+            }
+            default -> {}
+        }
+    }
+
+    /** A small snowy spruce. */
+    private void snowSpruce(int x, int y, int z, int r) {
+        int height = 6 + r % 4;
+        BlockState log = Blocks.SPRUCE_LOG.defaultBlockState(), leaf = leaves(Blocks.SPRUCE_LEAVES);
+        for (int i = 0; i < height; i++) set(x, y + i, z, log);
+        for (int i = 2; i <= height; i++) {
+            int rad = Math.max(0, (height - i) / 2 + (i % 2 == 0 ? 1 : 0));
+            if (i == height) rad = 0;
+            for (int dx = -rad; dx <= rad; dx++) for (int dz = -rad; dz <= rad; dz++) {
+                if ((dx != 0 || dz != 0) && Math.abs(dx) + Math.abs(dz) <= rad + 1) placeLeaf(x + dx, y + i, z + dz, leaf);
+            }
+        }
+        set(x, y + height, z, leaf);
+        set(x, y + height + 1, z, Blocks.SNOW.defaultBlockState());
+    }
+
+    private void leafBush(int x, int y, int z) {
+        BlockState leaf = leaves(Blocks.JUNGLE_LEAVES);
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) if (Math.abs(dx) + Math.abs(dz) < 2) placeLeaf(x + dx, y, z + dz, leaf);
+        placeLeaf(x, y + 1, z, leaf);
+    }
+
+    private void placeLeaf(int x, int y, int z, BlockState leaf) {
+        if (level.getBlockState(pos.set(x, y, z)).isAir()) set(x, y, z, leaf);
+    }
+
+    /** One column of the glass dome: a white ribbed frame with clear glass panels and a gold crown on top. */
+    private void domeShell(int x, int z) {
+        double d = a.dist(x, z);
+        if (d > a.radius + 0.5) return;
+        int top = a.baseY + a.domeY(Math.min(d, a.radius - 0.01));
+        int low = d >= a.radius - 1.5 ? a.baseY - 3 : a.baseY + a.domeY(Math.min(a.radius - 0.01, d + 0.85));
+        low = Math.min(low, top);
+        double angle = (Math.toDegrees(Math.atan2(z - a.cz, x - a.cx)) + 360) % 360;
+        double ribOff = Math.abs(((angle + 11.25) % 22.5) - 11.25);   // sixteen ribs
+        boolean rib = Math.toRadians(ribOff) * d <= 0.55;
+        for (int y = low; y <= top; y++) {
+            int up = y - a.baseY;
+            BlockState b;
+            if (d < 4) b = d < 1.2 ? Blocks.SEA_LANTERN.defaultBlockState() : Blocks.GOLD_BLOCK.defaultBlockState(); // the crown
+            else if (rib || (up > 0 && up % 12 == 0)) b = Blocks.WHITE_CONCRETE.defaultBlockState();
+            else b = Blocks.GLASS.defaultBlockState();
+            set(x, y, z, b);
+        }
+    }
+
+    /**
+     * The dome's cornucopia (an original design): a round quartz platform with a gold rim, eight gold pillars,
+     * and a little glass dome with gold ribs, open at the sides so tributes can run in from every direction.
+     */
+    private void buildDomeCornucopia() {
+        int cx = a.cx, cz = a.cz, b = a.baseY;
+        for (int x = cx - 10; x <= cx + 10; x++) {
+            for (int z = cz - 10; z <= cz + 10; z++) {
+                double d = Math.hypot(x - cx, z - cz);
+                if (d > 9.5) continue;
+                set(x, b + 1, z, (d > 8.5 ? Blocks.GOLD_BLOCK : (Math.floorMod(x + z, 2) == 0 ? Blocks.SMOOTH_QUARTZ : Blocks.QUARTZ_BRICKS)).defaultBlockState());
+                for (int y = b + 2; y <= b + 18; y++) set(x, y, z, Blocks.AIR.defaultBlockState());
+            }
+        }
+        // eight pillars
+        for (int k = 0; k < 8; k++) {
+            double ang = k * Math.PI / 4 + Math.PI / 8;
+            int px = (int) Math.round(cx + Math.cos(ang) * 7.2), pz = (int) Math.round(cz + Math.sin(ang) * 7.2);
+            for (int y = b + 2; y <= b + 8; y++) set(px, y, pz, (y == b + 2 || y == b + 8 ? Blocks.GOLD_BLOCK : Blocks.QUARTZ_PILLAR).defaultBlockState());
+        }
+        // the little glass dome on top of the pillars
+        double R = 8.0;
+        int base = b + 8;
+        for (int x = cx - 9; x <= cx + 9; x++) {
+            for (int z = cz - 9; z <= cz + 9; z++) {
+                for (int y = base; y <= base + 9; y++) {
+                    double dx = x - cx, dz = z - cz, dy = (y - base) * 1.1;
+                    double dist = Math.sqrt(dx * dx + dz * dz + dy * dy);
+                    if (dist > R || dist < R - 1.1) continue;
+                    double ang = (Math.toDegrees(Math.atan2(dz, dx)) + 360) % 360;
+                    double off = Math.abs(((ang + 22.5) % 45) - 22.5);
+                    boolean rib = Math.toRadians(off) * Math.hypot(dx, dz) <= 0.6 || y == base;
+                    set(x, y, z, (rib ? Blocks.GOLD_BLOCK : Blocks.LIGHT_BLUE_STAINED_GLASS).defaultBlockState());
+                }
+            }
+        }
+        set(cx, base + 9, cz, Blocks.GOLD_BLOCK.defaultBlockState());
+        set(cx, base + 10, cz, Blocks.END_ROD.defaultBlockState());
+        set(cx, base + 7, cz, Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
+    }
 
     private static BlockState leaves(Block block) {
         return block.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);

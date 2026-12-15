@@ -89,6 +89,8 @@ public class HGConfig {
     public int bombardAtSeconds = 150;         // 10th: rebel bombs
     public int bombardIntervalSeconds = 150;
     public int snakesAtSeconds = 360;         // 10th Games arena: when the rainbow snakes are released (0 = never)
+    public int domeStormSeconds = 90;         // the Dome: a storm sweeps one biome this often
+    public int domeStormLengthSeconds = 20;   // ...and lasts this long
     public int clockHourSeconds = 30;         // 75th Games arena: how long each "hour" of the clock lasts
     public int clockHazardSeconds = 20;       // 75th Games arena: how long each hour's hazard runs in its wedge
 
@@ -198,6 +200,7 @@ public class HGConfig {
             java.util.Map.entry("cornucopia", "cornucopiaChests"),
             java.util.Map.entry("hazards", "arenaHazards"),
             java.util.Map.entry("fallen", "fallenIntervalSeconds"),
+            java.util.Map.entry("storms", "domeStormSeconds"),
             java.util.Map.entry("lite", "lowLag"),
             java.util.Map.entry("lowlag", "lowLag"),
             java.util.Map.entry("lag", "lowLag"));
@@ -270,7 +273,7 @@ public class HGConfig {
         minPlayers = Math.max(1, minPlayers);
         districtSize = Math.max(2, districtSize);
         fallenIntervalSeconds = Math.max(0, fallenIntervalSeconds);
-        if (!java.util.Set.of("classic", "first", "tenth", "clock").contains(arenaStyle)) arenaStyle = "paradise";
+        if (!java.util.Set.of("classic", "first", "tenth", "clock", "dome").contains(arenaStyle)) arenaStyle = "paradise";
         if (arenas == null) arenas = new java.util.LinkedHashMap<>();
         if (activeArena == null) activeArena = "";
         voteSeconds = Math.max(5, voteSeconds);

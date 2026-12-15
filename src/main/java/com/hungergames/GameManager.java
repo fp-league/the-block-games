@@ -1013,6 +1013,7 @@ public class GameManager {
     public static final List<String> EVENTS = List.of(
             "volcano", "butterflies", "squirrels", "birds", "porcupine", "trackerjackers", "firewall", "hounds", "bombs", "snakes",
             "lightning", "bloodrain", "fog", "monkeys", "jabberjays", "wave",
+            "sandstorm", "blizzard", "junglemutts", "forestwolves",
             "feast", "refill", "border", "deathmatch", "glitch", "endgrace", "fallen");
 
     /** Sets off an event right now. Returns an error message, or null on success. */
@@ -1024,6 +1025,8 @@ public class GameManager {
         boolean paradiseOnly = List.of("volcano", "butterflies", "squirrels", "birds", "porcupine").contains(event);
         boolean clockOnly = List.of("lightning", "bloodrain", "fog", "monkeys", "jabberjays", "wave").contains(event);
         if (clockOnly && (arena == null || !arena.isClock())) return "That horror belongs to the 75th Games clock arena.";
+        boolean domeOnly = List.of("sandstorm", "blizzard", "junglemutts", "forestwolves").contains(event);
+        if (domeOnly && (arena == null || !arena.isDome())) return "That storm belongs to the Dome arena.";
         boolean arenaOnly = paradiseOnly || List.of("glitch", "trackerjackers", "firewall", "hounds", "bombs", "snakes").contains(event);
         if (arenaOnly && arena == null) return "That event needs a built arena (/hg arena build confirm).";
         if (paradiseOnly && !arena.isParadise()) return "That event only exists in the paradise arena.";
@@ -1062,6 +1065,10 @@ public class GameManager {
             case "monkeys" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.MONKEYS, gameTicks);
             case "jabberjays" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.JABBERJAYS, gameTicks);
             case "wave" -> hazards.strikeHorrorNearTribute(this, arena, ArenaHazards.Horror.WAVE, gameTicks);
+            case "sandstorm" -> hazards.startStorm(this, arena, ArenaLayout.DESERT, gameTicks);
+            case "blizzard" -> hazards.startStorm(this, arena, ArenaLayout.SNOW, gameTicks);
+            case "junglemutts" -> hazards.startStorm(this, arena, ArenaLayout.JUNGLE, gameTicks);
+            case "forestwolves" -> hazards.startStorm(this, arena, ArenaLayout.FOREST, gameTicks);
             case "trackerjackers" -> hazards.releaseTrackerJackers(this, gameTicks);
             case "firewall" -> hazards.startFireWall(this, arena);
             case "hounds" -> hazards.releaseHounds(this, arena, gameTicks, arena.isClassic());
@@ -1108,7 +1115,7 @@ public class GameManager {
             double gap = Math.hypot(a.cx - x, a.cz - z) - a.radius - CapitolPlan.RADIUS;
             if (gap < 16) return "Too close to " + a.displayName() + " arena. Move at least " + (int) Math.ceil(16 - gap) + " blocks further away.";
         }
-        if (y + 70 > source.getLevel().getMaxY()) return "Too high up: stand lower so the towers fit.";
+        if (y + 125 > source.getLevel().getMaxY()) return "Too high up: stand lower so the giant towers fit.";
         MinecraftServer srv = source.getServer();
         capitolBuilder = new CapitolBuilder(srv, source.getLevel(), x, y, z, () -> {
             config.lobbyBuilt = true;
@@ -1120,8 +1127,8 @@ public class GameManager {
                     "Welcome to the Capitol! This is the hub now: players come here between matches.")
                     .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)), false);
         });
-        srv.getPlayerList().broadcastSystemMessage(Msg.info("Building the Capitol (" + CapitolPlan.RADIUS
-                + " blocks around). Expect some lag for a few seconds."), false);
+        srv.getPlayerList().broadcastSystemMessage(Msg.info("Building the Capitol: " + (CapitolPlan.RADIUS * 2)
+                + " blocks across, so it takes a few minutes. Turn on /hg set lite true first on a small server."), false);
         return null;
     }
 
