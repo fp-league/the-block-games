@@ -58,17 +58,19 @@ public class Districts {
         return new HashSet<>(district.values()).size();
     }
 
-    /** Puts every tribute into a district of the given size, honouring /hg district choices where possible. */
+    /**
+     * Puts every tribute into a district of the given size. Choices (their own, or set by an operator) are kept
+     * whatever the number, as long as that district isn't full. Everyone else first tops up districts that have
+     * someone in them already, so nobody is left without a partner, then fills the lowest free numbers.
+     */
     public void assign(List<ServerPlayer> tributes, int size, Random rnd) {
         district.clear();
-        int n = tributes.size();
-        int districts = Math.max(1, (n + size - 1) / size);
         Map<Integer, Integer> filled = new HashMap<>();
 
         List<ServerPlayer> rest = new ArrayList<>();
         for (ServerPlayer p : tributes) {
             Integer want = choice.get(p.getUUID());
-            if (want != null && want >= 1 && want <= districts && filled.getOrDefault(want, 0) < size) {
+            if (want != null && want >= 1 && filled.getOrDefault(want, 0) < size) {
                 district.put(p.getUUID(), want);
                 filled.merge(want, 1, Integer::sum);
             } else {
@@ -76,14 +78,26 @@ public class Districts {
             }
         }
         Collections.shuffle(rest, rnd);
-        int d = 1;
+        List<Integer> partFull = new ArrayList<>(filled.keySet());
+        Collections.sort(partFull);
         for (ServerPlayer p : rest) {
-            while (filled.getOrDefault(d, 0) >= size) d++;
+            int d = -1;
+            for (int k : partFull) if (filled.get(k) < size) { d = k; break; }
+            if (d < 0) {
+                d = 1;
+                while (filled.containsKey(d)) d++;
+                partFull.add(d);
+                Collections.sort(partFull);
+            }
             district.put(p.getUUID(), d);
             filled.merge(d, 1, Integer::sum);
         }
         // Order tributes by district so partners get neighbouring pedestals
         tributes.sort((a, b) -> Integer.compare(of(a.getUUID()), of(b.getUUID())));
+    }
+
+    public Map<UUID, Integer> choices() {
+        return choice;
     }
 
     /** Coloured vanilla teams: names show in the district colour with a [D#] tag, and no friendly fire. */

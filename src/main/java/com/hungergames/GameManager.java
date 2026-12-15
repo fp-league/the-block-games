@@ -1208,6 +1208,10 @@ public class GameManager {
         districts.choose(player.getUUID(), d);
     }
 
+    public Map<UUID, Integer> districtChoices() {
+        return districts.choices();
+    }
+
     public Integer chosenDistrict(UUID id) {
         return districts.chosen(id);
     }

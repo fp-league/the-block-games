@@ -115,6 +115,36 @@ public final class HGCommands {
                             game.chooseDistrict(p, d);
                             String note = game.config().quarterQuell ? "" : " (Quarter Quell is off: turn it on with /hg set quell true)";
                             return ok(ctx, "You'll fight for District " + d + " if there's room." + note);
+                        })
+                                // operators: put someone else in a district
+                                .then(Commands.argument("player", EntityArgument.players())
+                                        .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                                        .executes(ctx -> {
+                                            if (game.isRunning()) return fail(ctx, "Set districts before the match starts.");
+                                            int d = IntegerArgumentType.getInteger(ctx, "number");
+                                            int n = 0;
+                                            for (ServerPlayer target : EntityArgument.getPlayers(ctx, "player")) {
+                                                game.chooseDistrict(target, d);
+                                                target.sendSystemMessage(Msg.with(Component.literal("You've been placed in District " + d + "!")
+                                                        .withStyle(Districts.colour(d), ChatFormatting.BOLD)));
+                                                n++;
+                                            }
+                                            String note = game.config().quarterQuell ? "" : " Quarter Quell is off: turn it on with /hg set quell true";
+                                            final int count = n;
+                                            return ok(ctx, (count == 1 ? "Player" : count + " players") + " placed in District " + d + "." + note);
+                                        })))
+                        .then(Commands.literal("list").executes(ctx -> {
+                            var choices = game.districtChoices();
+                            if (choices.isEmpty()) return ok(ctx, "Nobody has a district yet: everyone gets one at random when the match starts.");
+                            ctx.getSource().sendSuccess(() -> Msg.info("District picks (anyone not listed is placed at random):"), false);
+                            java.util.Map<Integer, java.util.List<String>> by = new java.util.TreeMap<>();
+                            for (var e : choices.entrySet()) {
+                                ServerPlayer pl = ctx.getSource().getServer().getPlayerList().getPlayer(e.getKey());
+                                if (pl != null) by.computeIfAbsent(e.getValue(), k -> new java.util.ArrayList<>()).add(pl.getName().getString());
+                            }
+                            by.forEach((d, names) -> ctx.getSource().sendSuccess(() -> Component.literal("  District " + d + ": " + String.join(", ", names))
+                                    .withStyle(Districts.colour(d)), false));
+                            return 1;
                         })))
 
                 // ---- settings (operators)
@@ -343,7 +373,8 @@ public final class HGCommands {
                 "/hg join, /hg leave - enter or leave the lobby",
                 "/hg kits, /hg kit <name> - choose a starting kit",
                 "/hg gifts, /hg points, /hg sponsor <tribute> <gift> - sponsor a tribute",
-                "/hg status - match info, /hg district <n> - pick a district (Quarter Quell)",
+                "/hg status - match info, /hg district <n> - pick a district (Quarter Quell), /hg district list",
+                "Ops: /hg district <n> <player> - put someone in a district",
                 "/hg vote <arena> - vote for the arena, /hg train - training for a score",
                 "/hg stats [player], /hg top [wins|kills|games] - stats and leaderboard",
                 "Ops: /hg start, /hg stop, /hg setcenter, /hg radius <n>, /hg reload",
