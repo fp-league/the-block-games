@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CF_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
-      CF_PROJECT: ${{ vars.CURSEFORGE_PROJECT_ID }}
+      CF_PROJECT: "1877547" # The Block Games on CurseForge
     steps:
       - name: Get the code
         uses: actions/checkout@v4
@@ -60,7 +60,7 @@ jobs:
           make_latest: true
 
       # CurseForge: only when the commit message contains [curseforge] (or a manual run ticks the box),
-      # and only once the CURSEFORGE_TOKEN secret and CURSEFORGE_PROJECT_ID variable are set in GitHub.
+      # and only once the CURSEFORGE_TOKEN secret is set in GitHub.
       - name: Upload to CurseForge
         if: >-
           github.ref == 'refs/heads/main' && env.CF_TOKEN != '' && env.CF_PROJECT != '' &&
