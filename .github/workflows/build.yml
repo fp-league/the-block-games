@@ -59,6 +59,12 @@ jobs:
           files: build/libs/*.jar
           make_latest: true
 
+      - name: Check CurseForge setup
+        run: |
+          if [ -n "$CF_TOKEN" ]; then echo "CurseForge token: found"; else echo "CurseForge token: MISSING"; fi
+          echo "Project: $CF_PROJECT"
+          echo "Commit asks for CurseForge: ${{ contains(github.event.head_commit.message, '[curseforge]') }}"
+
       # CurseForge: only when the commit message contains [curseforge] (or a manual run ticks the box),
       # and only once the CURSEFORGE_TOKEN secret is set in GitHub.
       - name: Upload to CurseForge
