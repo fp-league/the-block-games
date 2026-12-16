@@ -50,6 +50,10 @@ peak) to the south and jungle to the west. Every 90 seconds (`/hg set storms <s>
 sandstorm, a blizzard, monkey mutts or wolf mutts. Set them off with `/event sandstorm`, `blizzard`,
 `junglemutts` or `forestwolves`.
 
+**Launch lifts.** At the start of each match every tribute stands in a lit glass tube under their pedestal and
+rises up into the arena; the tube opens and the countdown begins. Turn them off with `/hg set lifts false`, or
+change the ride time with `/hg set liftSeconds 6`.
+
 ## Small or free servers
 
 Turn on low-lag mode with `/hg set lite true`. Arenas and the Capitol then build more slowly but without freezing

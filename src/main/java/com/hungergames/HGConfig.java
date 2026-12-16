@@ -43,6 +43,8 @@ public class HGConfig {
     public int deathmatchCountdownSeconds = 5;
 
     // Start
+    public boolean lifts = true;           // tributes rise into the arena on launch lifts under their pedestals
+    public int liftSeconds = 6;            // how long the ride up takes
     public boolean pedestalMines = true;   // step off your pedestal before the countdown ends and it explodes
 
     // Quarter Quell: tributes are paired into districts that fight together
@@ -201,6 +203,7 @@ public class HGConfig {
             java.util.Map.entry("hazards", "arenaHazards"),
             java.util.Map.entry("fallen", "fallenIntervalSeconds"),
             java.util.Map.entry("storms", "domeStormSeconds"),
+            java.util.Map.entry("lift", "lifts"),
             java.util.Map.entry("lite", "lowLag"),
             java.util.Map.entry("lowlag", "lowLag"),
             java.util.Map.entry("lag", "lowLag"));

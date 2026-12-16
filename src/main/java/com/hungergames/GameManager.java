@@ -117,6 +117,18 @@ public class GameManager {
 
     // Timing
     private int phaseTicks;
+
+    /** A tribute riding the launch lift up from under the arena onto their pedestal. */
+    private static final class Ride {
+        final UUID id; final int x, z, groundY, bottomY; final float yaw;
+        final List<BlockPos> shaft = new ArrayList<>(); // blocks put back as soon as the ride is over
+        Ride(UUID id, int x, int z, int groundY, int bottomY, float yaw) {
+            this.id = id; this.x = x; this.z = z; this.groundY = groundY; this.bottomY = bottomY; this.yaw = yaw;
+        }
+    }
+    private final List<Ride> rides = new ArrayList<>();
+    private int liftTicks;      // how long the current lift ride has been going (0 = no ride)
+    private static final int LIFT_DEPTH = 12;
     private int gameTicks;
     private int gameSeconds;
     private boolean refilled, feastWarned, feastSpawned, borderStarted;
@@ -400,8 +412,13 @@ public class GameManager {
             double x = ground.getX() + 0.5, y = ground.getY() + 1, z = ground.getZ() + 0.5;
             float yaw = (float) (Math.toDegrees(Math.atan2(centerZ - z, centerX - x)) - 90.0);
             prepare(p, GameType.SURVIVAL);
-            teleport(p, x, y, z, yaw, 0f);
-            frozenAt.put(p.getUUID(), new Vec3(x, y, z));
+            if (config.lifts && ground.getY() - LIFT_DEPTH > level.getMinY() + 2) {
+                Ride ride = buildLift(p, ground, yaw); // starts underground and rides up
+                rides.add(ride);
+            } else {
+                teleport(p, x, y, z, yaw, 0f);
+                frozenAt.put(p.getUUID(), new Vec3(x, y, z));
+            }
 
             UUID id = p.getUUID();
             alive.add(id);
@@ -453,6 +470,8 @@ public class GameManager {
         names.clear();
         kills.clear();
         frozenAt.clear();
+        rides.clear();
+        liftTicks = 0;
         changedBlocks.clear();
         chests.clear();
         sponsors.clear();
@@ -541,6 +560,11 @@ public class GameManager {
     }
 
     private void tickCountdown() {
+        if (!rides.isEmpty()) { // the launch lifts are still rising: the countdown waits
+            tickLifts();
+            phaseTicks = 0;
+            return;
+        }
         if (config.pedestalMines && phaseTicks > 10) checkMines(); // short delay so teleport lag can't set them off
         else enforceFreeze();
         int total = config.countdownSeconds * 20;
@@ -887,6 +911,8 @@ public class GameManager {
             level.setBlock(pos, entries.get(i).getValue(), 3);
         }
         changedBlocks.clear();
+        rides.clear();
+        liftTicks = 0;
         chests.clear();
         hazards.cleanup();
         sabotage.stop(level);
@@ -1294,6 +1320,7 @@ public class GameManager {
     public boolean allowBreak(Player player, BlockPos pos) {
         if (player.isCreative()) return true;
         if (Lobby.actionAt(config, pos) != null) return false;
+        if (phase == Phase.COUNTDOWN && alive.contains(player.getUUID())) return false; // no digging out of the lift or off the pedestal
         for (ArenaLayout a : config.layouts()) {
             if (a.inChamber(pos.getX(), pos.getY(), pos.getZ())) return false;
         }
@@ -1401,6 +1428,84 @@ public class GameManager {
             p.teleportTo(lvl, p.getX(), p.getY() + 1.5, p.getZ(), Set.<Relative>of(), p.getYRot(), p.getXRot(), true);
             p.resetFallDistance();
         }
+    }
+
+    // ------------------------------------------------------------ launch lifts
+
+    /**
+     * Digs a glass launch tube under a pedestal (lit with sea lanterns) and puts the tribute on a platform at the
+     * bottom. A short glass tube also stands round the pedestal until the lift arrives. Every block goes back
+     * as soon as the ride is over (and again at the end of the match, as a safety net).
+     */
+    private Ride buildLift(ServerPlayer p, BlockPos ground, float yaw) {
+        int gx = ground.getX(), gy = ground.getY(), gz = ground.getZ();
+        Ride ride = new Ride(p.getUUID(), gx, gz, gy, gy - LIFT_DEPTH, yaw);
+        for (int y = ride.bottomY - 1; y <= gy + 2; y++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    BlockPos at = new BlockPos(gx + dx, y, gz + dz);
+                    boolean centre = dx == 0 && dz == 0;
+                    BlockState state;
+                    if (y == ride.bottomY - 1) state = centre ? Blocks.POLISHED_ANDESITE.defaultBlockState() : Blocks.SMOOTH_STONE.defaultBlockState();
+                    else if (centre) state = Blocks.AIR.defaultBlockState();
+                    else if (y > gy) state = Blocks.GLASS.defaultBlockState();                 // the tube round the pedestal
+                    else state = (y - ride.bottomY) % 3 == 0 && (dx == 0 || dz == 0)
+                            ? Blocks.SEA_LANTERN.defaultBlockState() : Blocks.GLASS.defaultBlockState();
+                    place(at, state);
+                    ride.shaft.add(at);
+                }
+            }
+        }
+        teleport(p, gx + 0.5, ride.bottomY, gz + 0.5, yaw, 0f);
+        Msg.title(p, Component.literal("Get ready").withStyle(ChatFormatting.GOLD), Component.literal("Your lift is rising into the arena").withStyle(ChatFormatting.GRAY), 5, 70, 10);
+        Msg.sound(p, SoundEvents.BEACON_AMBIENT, 1f, 0.7f);
+        return ride;
+    }
+
+    /** Moves everyone up their tube a little each tick; when they arrive, the tube opens and the countdown starts. */
+    private void tickLifts() {
+        liftTicks++;
+        int wait = 30, rise = Math.max(40, config.liftSeconds * 20);
+        double progress = Math.max(0, Math.min(1, (liftTicks - wait) / (double) rise));
+        for (Ride ride : rides) {
+            ServerPlayer p = server.getPlayerList().getPlayer(ride.id);
+            double y = ride.bottomY + (ride.groundY + 1 - ride.bottomY) * progress;
+            int floor = (int) Math.floor(y) - 1;
+            // the platform under their feet moves up with them
+            BlockPos under = new BlockPos(ride.x, floor, ride.z);
+            if (floor >= ride.bottomY && floor < ride.groundY && !level.getBlockState(under).is(Blocks.POLISHED_ANDESITE)) {
+                level.setBlock(under, Blocks.POLISHED_ANDESITE.defaultBlockState(), 3);
+                level.setBlock(under.below(), Blocks.AIR.defaultBlockState(), 3);
+            }
+            if (p != null && alive.contains(ride.id)) {
+                p.teleportTo(level, ride.x + 0.5, y, ride.z + 0.5, Set.of(Relative.X_ROT, Relative.Y_ROT), 0f, 0f, true);
+                p.setDeltaMovement(Vec3.ZERO);
+                p.resetFallDistance();
+                if (liftTicks == wait) Msg.sound(p, SoundEvents.PISTON_EXTEND, 1f, 0.6f);
+                if (liftTicks > wait && liftTicks % 10 == 0) level.sendParticles(ParticleTypes.END_ROD, ride.x + 0.5, y - 0.2, ride.z + 0.5, 4, 0.3, 0.1, 0.3, 0.01);
+            }
+        }
+        if (progress < 1) return;
+
+        // arrived: put the ground back, open the tube and freeze everyone on their pedestal
+        for (Ride ride : rides) {
+            for (BlockPos at : ride.shaft) {
+                BlockState original = changedBlocks.get(at);
+                if (original != null) level.setBlock(at, original, 3);
+            }
+            BlockPos ground = new BlockPos(ride.x, ride.groundY, ride.z);
+            level.setBlock(ground, Blocks.POLISHED_ANDESITE.defaultBlockState(), 3);
+            ServerPlayer p = server.getPlayerList().getPlayer(ride.id);
+            Vec3 top = new Vec3(ride.x + 0.5, ride.groundY + 1, ride.z + 0.5);
+            if (p != null && alive.contains(ride.id)) {
+                p.teleportTo(level, top.x, top.y, top.z, Set.of(Relative.X_ROT, Relative.Y_ROT), 0f, 0f, true);
+                frozenAt.put(ride.id, top);
+            }
+            level.sendParticles(ParticleTypes.CLOUD, top.x, top.y, top.z, 12, 0.6, 0.2, 0.6, 0.02);
+        }
+        soundAll(SoundEvents.BEACON_ACTIVATE, 1f, 1.2f);
+        rides.clear();
+        liftTicks = 0;
     }
 
     /** Pedestal mines: anyone who steps off before the gong is blown up. */
