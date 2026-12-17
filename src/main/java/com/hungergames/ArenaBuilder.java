@@ -1642,6 +1642,10 @@ public class ArenaBuilder {
         }
     }
 
+    private static BlockState leaves(Block block) {
+        return block.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+    }
+
     private void set(int x, int y, int z, BlockState state) {
         pos.set(x, y, z);
         if (level.getBlockState(pos) != state) level.setBlock(pos, state, FLAGS);

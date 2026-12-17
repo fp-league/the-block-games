@@ -1562,7 +1562,6 @@ public class GameManager {
                     if (arrow == null) continue;
                     arrow.setPos(x + (rnd.nextDouble() - 0.5) * 3, y + 7 + rnd.nextDouble() * 2, z + (rnd.nextDouble() - 0.5) * 3);
                     arrow.setDeltaMovement(0, -1.6, 0);
-                    arrow.pickup = net.minecraft.world.entity.projectile.AbstractArrow.Pickup.DISALLOWED;
                     level.addFreshEntity(arrow);
                 }
                 soundAt(at, SoundEvents.ARROW_SHOOT);
