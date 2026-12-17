@@ -17,6 +17,7 @@ public class HungerGamesMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        Pictures.folder(); // make config/hungergames/pictures so it's easy to find
         GameManager game = new GameManager(HGConfig.load());
 
         CommandRegistrationCallback.EVENT.register(

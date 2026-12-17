@@ -62,6 +62,10 @@ build with `/hg arena build dome confirm`. Build it well before the event: a map
 rises up into the arena; the tube opens and the countdown begins. Turn them off with `/hg set lifts false`, or
 change the ride time with `/hg set liftSeconds 6`.
 
+**Pictures.** Put a PNG or JPG in `config/hungergames/pictures`, look at a wall and run
+`/hg picture <name> <width> <height>` (in blocks). The mod turns it into map art in glowing frames, so everyone
+sees it without any mods. `/hg picture list` shows what's in the folder.
+
 ## Small or free servers
 
 Turn on low-lag mode with `/hg set lite true`. Arenas and the Capitol then build more slowly but without freezing

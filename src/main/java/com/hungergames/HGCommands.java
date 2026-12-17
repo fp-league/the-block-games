@@ -205,6 +205,24 @@ public final class HGCommands {
                             game.setCenter(pos.x, pos.z);
                             return ok(ctx, "Arena centre set to " + (int) pos.x + ", " + (int) pos.z + ".");
                         }))
+                .then(Commands.literal("picture")
+                        .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                        .executes(ctx -> fail(ctx, "Look at a wall and run /hg picture <name> <width> <height>. Pictures go in config/hungergames/pictures."))
+                        .then(Commands.literal("list").executes(ctx -> {
+                            java.util.List<String> names = Pictures.list();
+                            if (names.isEmpty()) return fail(ctx, "No pictures yet. Put PNG or JPG files in config/hungergames/pictures (the folder is there now).");
+                            return ok(ctx, "Pictures: " + String.join(", ", names));
+                        }))
+                        .then(Commands.argument("name", com.mojang.brigadier.arguments.StringArgumentType.string())
+                                .suggests((ctx, b) -> { for (String n : Pictures.list()) b.suggest(n.contains(" ") ? "\"" + n + "\"" : n); return b.buildFuture(); })
+                                .then(Commands.argument("width", IntegerArgumentType.integer(1, 16))
+                                        .then(Commands.argument("height", IntegerArgumentType.integer(1, 16))
+                                                .executes(ctx -> {
+                                                    ServerPlayer p = ctx.getSource().getPlayerOrException();
+                                                    String err = Pictures.hang(p, com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "name"),
+                                                            IntegerArgumentType.getInteger(ctx, "width"), IntegerArgumentType.getInteger(ctx, "height"));
+                                                    return err == null ? ok(ctx, "Picture hung! (Break the frames in creative to take it down.)") : fail(ctx, err);
+                                                })))))
                 .then(Commands.literal("watch").executes(ctx -> {
                     ServerPlayer p = ctx.getSource().getPlayerOrException();
                     String err = game.watch(p);
@@ -395,6 +413,7 @@ public final class HGCommands {
                 "/hg stats [player], /hg top [wins|kills|games] - stats and leaderboard",
                 "Ops: /hg start, /hg stop, /hg setcenter, /hg radius <n>, /hg reload, /hg eventpreset",
                 "/hg watch - spectators: go to the Dome's viewing gallery",
+                "Ops: /hg picture <name> <width> <height> - hang a picture on the wall you're looking at (/hg picture list)",
                 "Ops: /hg settings, /hg set <setting> <value>",
                 "Ops: /hg lobby build confirm (the Capitol hub), /hg arena use <arena>, /hg arena voting <true/false>",
                 "Ops: /hg arena build <first|tenth|paradise|classic|clock> confirm, /hg arena cornucopia, /hg arena hazards <true/false>, /hg arena forget",
