@@ -34,8 +34,8 @@ public class Parachutes {
         double angle = rnd.nextDouble() * Math.PI * 2;
         double x = target.getX() + Math.cos(angle) * 3;
         double z = target.getZ() + Math.sin(angle) * 3;
-        int ground = level.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) Math.floor(x), (int) Math.floor(z));
-        double y = Math.min(level.getMaxY() - 2, Math.max(target.getY(), ground) + 22);
+        int ground = Ground.y(level, (int) Math.floor(x), (int) Math.floor(z), true);
+        double y = Math.min(Ground.ceiling(level, (int) Math.floor(x), (int) Math.floor(z)), Math.max(target.getY(), ground) + 22);
 
         Mob carrier = EntityType.CHICKEN.create(level, EntitySpawnReason.EVENT);
         if (carrier == null) { // fall back to dropping it right there

@@ -44,11 +44,19 @@ item id, min and max count, and weight. Edit it and run `/hg reload`.
 
 **Renamed** to The Block Games, with the logo as the mod's icon. `/bg` works as well as `/hg`.
 
-**The Dome.** `/hg arena build dome confirm` builds an original arena under a giant glass dome: a meadow in the
-middle with a glass-and-gold cornucopia, forest to the north, desert to the east, snow (with a frozen lake and a
-peak) to the south and jungle to the west. Every 90 seconds (`/hg set storms <s>`) a storm hits one biome: a
-sandstorm, a blizzard, monkey mutts or wolf mutts. Set them off with `/event sandstorm`, `blizzard`,
-`junglemutts` or `forestwolves`.
+**The Dome.** `/hg arena build dome confirm` builds an original arena under a giant glass dome, sized by
+`/hg radius`. Eight areas surround a meadow with a glass-and-gold cornucopia: forest, cherry grove, desert,
+badlands mesas, snowy mountains, swamp, jungle and ruins. A river runs in a ring through all of them with a
+bridge in each area. Each area has a lake, a landmark with good loot (watchtower, pavilion, pyramid, canyon fort,
+ice fortress, stilt hut, temple, ruined castle) and a hidden bunker under a trapdoor. Hidden pressure plates set
+off traps (arrows, fire, cobwebs, an alarm, a blast). Every 90 seconds (`/hg set storms <s>`) a storm hits one
+area: sandstorm, toxic fog, blizzard, tracker jackers, monkeys, rockslide, wolves or peacekeepers. Set them off
+with `/event sandstorm`, `toxicfog`, `blizzard`, `grovejackers`, `junglemutts`, `rockslide`, `forestwolves`
+or `peacekeepers`. Spectators can go to the gallery under the dome's crown with `/hg watch`.
+
+**Big events.** `/hg eventpreset` sets everything up for 24 players on an 850-block Dome: Quarter Quell with
+12 districts of 2, 12 cornucopia chests, 320 chests across the map, a longer match and a slower border. Then
+build with `/hg arena build dome confirm`. Build it well before the event: a map that size takes a while.
 
 **Launch lifts.** At the start of each match every tribute stands in a lit glass tube under their pedestal and
 rises up into the arena; the tube opens and the countdown begins. Turn them off with `/hg set lifts false`, or

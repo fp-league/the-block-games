@@ -26,6 +26,8 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
@@ -107,6 +109,7 @@ public class GameManager {
     private final Map<UUID, String> names = new HashMap<>();
     private final Map<UUID, Integer> kills = new HashMap<>();
     private final Map<UUID, Vec3> frozenAt = new HashMap<>();
+    private final Set<BlockPos> traps = new HashSet<>();   // the Dome's hidden pressure plates still armed this match
     private int startedWith;
     private final List<UUID> winners = new ArrayList<>();
 
@@ -397,6 +400,11 @@ public class GameManager {
             for (int[] spot : arena.tunnelChestSpots()) {
                 placeChest(new BlockPos(spot[0], spot[1], spot[2]), LootTables.Tier.COMMON); // supplies hidden in the tunnels
             }
+            for (int[] spot : arena.domeChestSpots()) { // the Dome's landmarks and bunkers: the best loot is worth the trip
+                placeChest(new BlockPos(spot[0], spot[1], spot[2]), spot[3] == 1 ? LootTables.Tier.CORNUCOPIA : LootTables.Tier.COMMON);
+            }
+            traps.clear();
+            for (int[] t : arena.domeTrapSpots()) traps.add(new BlockPos(t[0], t[1], t[2]));
         }
 
         // Tributes onto pedestals
@@ -470,6 +478,7 @@ public class GameManager {
         names.clear();
         kills.clear();
         frozenAt.clear();
+        traps.clear();
         rides.clear();
         liftTicks = 0;
         changedBlocks.clear();
@@ -489,8 +498,9 @@ public class GameManager {
         int n = Math.max(0, config.cornucopiaChests);
         for (int i = 0; i < n; i++) {
             double angle = (Math.PI * 2 * i) / n;
-            int x = (int) Math.round(centerX - 0.5 + Math.cos(angle) * 3);
-            int z = (int) Math.round(centerZ - 0.5 + Math.sin(angle) * 3);
+            double ring = cornucopiaRing(n);
+            int x = (int) Math.round(centerX - 0.5 + Math.cos(angle) * ring);
+            int z = (int) Math.round(centerZ - 0.5 + Math.sin(angle) * ring);
             placeChest(centreSpot(x, z), LootTables.Tier.CORNUCOPIA, angle);
         }
     }
@@ -499,6 +509,14 @@ public class GameManager {
      * Where a chest at the cornucopia goes. In a built arena that's the cornucopia's floor (the old
      * code used the height map, which put chests on top of the dome), anywhere else the ground.
      */
+    /** How far from the middle the cornucopia chests sit: wider when there are lots of them, so they don't overlap. */
+    private double cornucopiaRing(int n) {
+        double r = Math.max(3, n * 0.55);
+        if (arena != null && arena.isDome()) r = Math.min(r, arena.domeCornucopiaRadius() - 4);
+        else r = Math.min(r, 5);
+        return Math.max(3, r);
+    }
+
     private BlockPos centreSpot(int x, int z) {
         return arena != null ? new BlockPos(x, arena.cornucopiaFloorY(), z) : surface(x, z);
     }
@@ -535,6 +553,11 @@ public class GameManager {
     static volatile boolean lite = false;
 
     public void tick(MinecraftServer server) {
+        if (server.getTickCount() % 100 == 0 || Ground.domes.isEmpty()) {
+            List<ArenaLayout> d = new ArrayList<>();
+            for (ArenaLayout a : config.layouts()) if (a.isDome()) d.add(a);
+            Ground.domes = List.copyOf(d);
+        }
         lite = config.lowLag;
         buildMillis = config.lowLag ? 8 : 25;
         if (builder != null && builder.tick()) builder = null;
@@ -592,6 +615,7 @@ public class GameManager {
 
     private void tickMatch() {
         gameTicks++;
+        if (!traps.isEmpty() && gameTicks % 2 == 0) checkTraps();
         boolean newSecond = gameTicks % 20 == 0;
         if (newSecond) gameSeconds++;
         tickBorder();
@@ -673,8 +697,9 @@ public class GameManager {
         int n = Math.max(0, config.feastChests);
         for (int i = 0; i < n; i++) {
             double angle = (Math.PI * 2 * i) / n + Math.PI / n;
-            int x = (int) Math.round(centerX - 0.5 + Math.cos(angle) * 5);
-            int z = (int) Math.round(centerZ - 0.5 + Math.sin(angle) * 5);
+            double ring = cornucopiaRing(config.cornucopiaChests) + 2.5;
+            int x = (int) Math.round(centerX - 0.5 + Math.cos(angle) * ring);
+            int z = (int) Math.round(centerZ - 0.5 + Math.sin(angle) * ring);
             placeChest(centreSpot(x, z), LootTables.Tier.FEAST, angle);
         }
         broadcast(Msg.with(Component.literal("The feast has begun at the cornucopia!").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)));
@@ -1039,7 +1064,7 @@ public class GameManager {
     public static final List<String> EVENTS = List.of(
             "volcano", "butterflies", "squirrels", "birds", "porcupine", "trackerjackers", "firewall", "hounds", "bombs", "snakes",
             "lightning", "bloodrain", "fog", "monkeys", "jabberjays", "wave",
-            "sandstorm", "blizzard", "junglemutts", "forestwolves",
+            "sandstorm", "blizzard", "junglemutts", "forestwolves", "grovejackers", "rockslide", "toxicfog", "peacekeepers",
             "feast", "refill", "border", "deathmatch", "glitch", "endgrace", "fallen");
 
     /** Sets off an event right now. Returns an error message, or null on success. */
@@ -1051,7 +1076,7 @@ public class GameManager {
         boolean paradiseOnly = List.of("volcano", "butterflies", "squirrels", "birds", "porcupine").contains(event);
         boolean clockOnly = List.of("lightning", "bloodrain", "fog", "monkeys", "jabberjays", "wave").contains(event);
         if (clockOnly && (arena == null || !arena.isClock())) return "That horror belongs to the 75th Games clock arena.";
-        boolean domeOnly = List.of("sandstorm", "blizzard", "junglemutts", "forestwolves").contains(event);
+        boolean domeOnly = List.of("sandstorm", "blizzard", "junglemutts", "forestwolves", "grovejackers", "rockslide", "toxicfog", "peacekeepers").contains(event);
         if (domeOnly && (arena == null || !arena.isDome())) return "That storm belongs to the Dome arena.";
         boolean arenaOnly = paradiseOnly || List.of("glitch", "trackerjackers", "firewall", "hounds", "bombs", "snakes").contains(event);
         if (arenaOnly && arena == null) return "That event needs a built arena (/hg arena build confirm).";
@@ -1095,6 +1120,10 @@ public class GameManager {
             case "blizzard" -> hazards.startStorm(this, arena, ArenaLayout.SNOW, gameTicks);
             case "junglemutts" -> hazards.startStorm(this, arena, ArenaLayout.JUNGLE, gameTicks);
             case "forestwolves" -> hazards.startStorm(this, arena, ArenaLayout.FOREST, gameTicks);
+            case "grovejackers" -> hazards.startStorm(this, arena, ArenaLayout.CHERRY, gameTicks);
+            case "rockslide" -> hazards.startStorm(this, arena, ArenaLayout.BADLANDS, gameTicks);
+            case "toxicfog" -> hazards.startStorm(this, arena, ArenaLayout.SWAMP, gameTicks);
+            case "peacekeepers" -> hazards.startStorm(this, arena, ArenaLayout.RUINS, gameTicks);
             case "trackerjackers" -> hazards.releaseTrackerJackers(this, gameTicks);
             case "firewall" -> hazards.startFireWall(this, arena);
             case "hounds" -> hazards.releaseHounds(this, arena, gameTicks, arena.isClassic());
@@ -1508,6 +1537,125 @@ public class GameManager {
         liftTicks = 0;
     }
 
+    // ------------------------------------------------------------ the Dome's traps
+
+    private void checkTraps() {
+        for (UUID id : new ArrayList<>(alive)) {
+            ServerPlayer p = server.getPlayerList().getPlayer(id);
+            if (p == null) continue;
+            BlockPos at = p.blockPosition();
+            if (!traps.remove(at)) continue;
+            if (!level.getBlockState(at).is(Blocks.STONE_PRESSURE_PLATE)) continue; // someone broke it
+            springTrap(p, at);
+        }
+    }
+
+    private void springTrap(ServerPlayer p, BlockPos at) {
+        place(at, Blocks.AIR.defaultBlockState());
+        Msg.title(p, Component.literal("TRAP!").withStyle(ChatFormatting.RED, ChatFormatting.BOLD), Component.empty(), 0, 30, 10);
+        Msg.sound(p, SoundEvents.TRIPWIRE_CLICK_ON, 1f, 0.6f);
+        double x = p.getX(), y = p.getY(), z = p.getZ();
+        switch (rnd.nextInt(5)) {
+            case 0 -> { // an arrow volley from above
+                for (int i = 0; i < 9; i++) {
+                    var arrow = EntityType.ARROW.create(level, EntitySpawnReason.EVENT);
+                    if (arrow == null) continue;
+                    arrow.setPos(x + (rnd.nextDouble() - 0.5) * 3, y + 7 + rnd.nextDouble() * 2, z + (rnd.nextDouble() - 0.5) * 3);
+                    arrow.setDeltaMovement(0, -1.6, 0);
+                    arrow.pickup = net.minecraft.world.entity.projectile.AbstractArrow.Pickup.DISALLOWED;
+                    level.addFreshEntity(arrow);
+                }
+                soundAt(at, SoundEvents.ARROW_SHOOT);
+            }
+            case 1 -> { // a ring of fire
+                for (int i = 0; i < 10; i++) {
+                    double ang = i * Math.PI / 5;
+                    BlockPos f = BlockPos.containing(x + Math.cos(ang) * 2, y, z + Math.sin(ang) * 2);
+                    if (level.getBlockState(f).isAir() && level.getBlockState(f.below()).isFaceSturdy(level, f.below(), net.minecraft.core.Direction.UP))
+                        place(f, Blocks.FIRE.defaultBlockState());
+                }
+                p.igniteForSeconds(3);
+                soundAt(at, SoundEvents.FIRECHARGE_USE);
+            }
+            case 2 -> { // a net of cobwebs
+                for (BlockPos w : new BlockPos[]{at, at.above(), at.north(), at.south(), at.east(), at.west()})
+                    if (level.getBlockState(w).canBeReplaced()) place(w, Blocks.COBWEB.defaultBlockState());
+                p.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 20 * 6, 2));
+                soundAt(at, SoundEvents.WOOL_PLACE);
+            }
+            case 3 -> { // an alarm: everyone hears where you are, and you glow
+                p.addEffect(new MobEffectInstance(MobEffects.GLOWING, 20 * 20, 0));
+                broadcast(Msg.with(Component.literal("An alarm is ringing near the " + areaName(at) + "...").withStyle(ChatFormatting.YELLOW)));
+                soundAll(SoundEvents.BELL_BLOCK, 1f, 0.8f);
+            }
+            default -> { // a small blast that hurts but doesn't break the ground
+                level.explode(null, x, y, z, 2.2f, net.minecraft.world.level.Level.ExplosionInteraction.NONE);
+            }
+        }
+    }
+
+    private void soundAt(BlockPos at, SoundEvent sound) {
+        level.playSound(null, at, sound, SoundSource.HOSTILE, 1f, 1f);
+    }
+
+    private String areaName(BlockPos at) {
+        if (arena == null || !arena.isDome()) return "arena";
+        return switch (arena.biome(at.getX(), at.getZ())) {
+            case ArenaLayout.FOREST -> "forest";
+            case ArenaLayout.CHERRY -> "cherry grove";
+            case ArenaLayout.DESERT -> "desert";
+            case ArenaLayout.BADLANDS -> "badlands";
+            case ArenaLayout.SNOW -> "snowy mountains";
+            case ArenaLayout.SWAMP -> "swamp";
+            case ArenaLayout.JUNGLE -> "jungle";
+            case ArenaLayout.RUINS -> "ruins";
+            default -> "cornucopia";
+        };
+    }
+
+    /** Sends a watcher (not a tribute) up to the Dome's spectator gallery. Returns an error or null. */
+    public String watch(ServerPlayer p) {
+        ArenaLayout dome = null;
+        for (ArenaLayout a : config.layouts()) if (a.isDome()) dome = a;
+        if (dome == null) return "There's no Dome arena built.";
+        if (isRunning() && alive.contains(p.getUUID())) return "Tributes can't leave the arena!";
+        ServerLevel lvl = server.overworld();
+        p.teleportTo(lvl, dome.cx + 13.5, dome.galleryY() + 1, dome.cz + 0.5, Set.<Relative>of(), 90f, 30f, true);
+        return null;
+    }
+
+    /** Settings for a big 24-player event on an 850-block Dome. Returns a summary. */
+    public List<String> eventPreset() {
+        config.arenaRadius = 425;
+        config.arenaStyle = "dome";
+        config.quarterQuell = true;
+        config.districtSize = 2;
+        config.cornucopiaChests = 12;
+        config.feastChests = 12;
+        config.lootChests = 320;
+        config.countdownSeconds = 15;
+        config.gracePeriodSeconds = 60;
+        config.chestRefillAtSeconds = 600;
+        config.feastAtSeconds = 900;
+        config.borderShrinkAtSeconds = 900;
+        config.borderShrinkDurationSeconds = 1200;
+        config.borderFinalSize = 80;
+        config.deathmatchAtSeconds = 2400;
+        config.lifts = true;
+        config.pedestalMines = true;
+        config.domeStormSeconds = 120;
+        config.minPlayers = 2;
+        config.save();
+        return List.of(
+                "Arena: the Dome, 850 blocks across (radius 425)",
+                "Quarter Quell on: 24 tributes in 12 districts of 2",
+                "12 cornucopia chests, 12 feast chests, 320 chests across the map plus landmark and bunker loot",
+                "15s countdown on the lifts, 60s grace period",
+                "Chest refill at 10 min, feast at 15 min",
+                "Border starts shrinking at 15 min, down to 80 blocks over 20 min",
+                "Deathmatch at 40 min if it's still going, storms every 2 min");
+    }
+
     /** Pedestal mines: anyone who steps off before the gong is blown up. */
     private void checkMines() {
         for (Map.Entry<UUID, Vec3> entry : new ArrayList<>(frozenAt.entrySet())) {
@@ -1539,8 +1687,7 @@ public class GameManager {
     }
 
     private BlockPos surface(int x, int z) {
-        int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
-        return new BlockPos(x, y, z);
+        return new BlockPos(x, Ground.y(level, x, z, false), z); // under the dome's roof in a domed arena
     }
 
     private void place(BlockPos pos, BlockState state) {

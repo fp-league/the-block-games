@@ -53,7 +53,7 @@ import java.util.UUID;
  *                     steel); a porcupine mutt shoots poison quills
  */
 public class ArenaHazards {
-    private enum Kind { BUTTERFLY, SQUIRREL, BIRD, SNAKE, TRACKER_JACKER, HOUND, WOLF, LADYBUG, PORCUPINE, MONKEY }
+    private enum Kind { BUTTERFLY, SQUIRREL, BIRD, SNAKE, TRACKER_JACKER, HOUND, WOLF, LADYBUG, PORCUPINE, MONKEY, PEACEKEEPER }
 
     /** The clock's horrors, by hour (12 = twelve o'clock). */
     public enum Horror { LIGHTNING, BLOOD_RAIN, FOG, MONKEYS, JABBERJAYS, WAVE }
@@ -178,8 +178,9 @@ public class ArenaHazards {
                 if (nextStormAt == 0) nextStormAt = s + 15; // the first storm soon after the grace period
                 if (s >= nextStormAt) {
                     nextStormAt = s + Math.max(30, config.domeStormSeconds);
-                    int[] order = {ArenaLayout.DESERT, ArenaLayout.SNOW, ArenaLayout.JUNGLE, ArenaLayout.FOREST};
-                    startStorm(game, arena, order[stormCount++ % 4], gameTicks);
+                    int[] order = {ArenaLayout.DESERT, ArenaLayout.SWAMP, ArenaLayout.SNOW, ArenaLayout.CHERRY,
+                            ArenaLayout.JUNGLE, ArenaLayout.BADLANDS, ArenaLayout.FOREST, ArenaLayout.RUINS};
+                    startStorm(game, arena, order[stormCount++ % order.length], gameTicks);
                 }
             }
             default -> {}
@@ -194,6 +195,10 @@ public class ArenaHazards {
             case ArenaLayout.SNOW -> "snowfield";
             case ArenaLayout.JUNGLE -> "jungle";
             case ArenaLayout.FOREST -> "forest";
+            case ArenaLayout.CHERRY -> "cherry grove";
+            case ArenaLayout.BADLANDS -> "badlands";
+            case ArenaLayout.SWAMP -> "swamp";
+            case ArenaLayout.RUINS -> "ruins";
             default -> "meadow";
         };
     }
@@ -206,66 +211,101 @@ public class ArenaHazards {
             case ArenaLayout.DESERT -> "A sandstorm is sweeping the desert!";
             case ArenaLayout.SNOW -> "A blizzard is freezing the snowfield!";
             case ArenaLayout.JUNGLE -> "Monkey mutts are swarming the jungle!";
+            case ArenaLayout.CHERRY -> "Tracker jackers are swarming in the cherry grove!";
+            case ArenaLayout.BADLANDS -> "A rockslide is crashing down in the badlands!";
+            case ArenaLayout.SWAMP -> "Toxic fog is rising from the swamp!";
+            case ArenaLayout.RUINS -> "Peacekeeper mutts are patrolling the ruins!";
             default -> "Wolf mutts are hunting in the forest!";
         };
         game.broadcastMsg(Msg.with(Component.literal(what).withStyle(ChatFormatting.RED, ChatFormatting.BOLD)
                 .append(Component.literal(" Get out of the " + biomeName(biome) + "!").withStyle(ChatFormatting.GRAY))));
         sound(game, biome == ArenaLayout.SNOW || biome == ArenaLayout.DESERT ? SoundEvents.ELYTRA_FLYING : SoundEvents.ENDER_DRAGON_GROWL, 0.8f, 1.6f);
-        if (biome == ArenaLayout.JUNGLE || biome == ArenaLayout.FOREST) {
+        boolean mutts = biome == ArenaLayout.JUNGLE || biome == ArenaLayout.FOREST || biome == ArenaLayout.CHERRY || biome == ArenaLayout.RUINS;
+        if (mutts) {
             ServerLevel level = game.level();
-            int now = gameTicks;
+            int expire = gameTicks + stormTicks + 20 * 10;
             int spawned = 0;
             for (ServerPlayer p : game.aliveTributes()) {
                 if (arena.biome(p.getBlockX(), p.getBlockZ()) != biome) continue;
-                for (int i = 0; i < 2 && spawned < 8; i++, spawned++) {
+                for (int i = 0; i < 2 && spawned < 10; i++, spawned++) {
                     double angle = rnd.nextDouble() * Math.PI * 2;
                     double x = p.getX() + Math.cos(angle) * 8, z = p.getZ() + Math.sin(angle) * 8;
-                    if (biome == ArenaLayout.JUNGLE) {
-                        Mob monkey = spawn(level, EntityType.ZOMBIE, Kind.MONKEY, Component.literal("Monkey Mutt").withStyle(ChatFormatting.GOLD),
-                                x, groundY(level, x, z), z, p, now + stormTicks + 20 * 10);
-                        if (monkey != null) {
-                            monkey.setBaby(true);
-                            monkey.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 20 * 300, 0, false, false));
-                        }
-                    } else {
-                        spawn(level, EntityType.WOLF, Kind.WOLF, Component.literal("Wolf Mutt").withStyle(ChatFormatting.DARK_RED),
-                                x, groundY(level, x, z), z, p, now + stormTicks + 20 * 10);
-                    }
+                    stormMutt(level, biome, x, groundY(level, x, z), z, p, expire);
                 }
             }
-            // nobody there? a few still roam the biome, waiting
-            if (spawned == 0) {
+            if (spawned == 0) { // nobody there: a few still roam the area, waiting
+                int index = 0;
+                for (int i = 0; i < 8; i++) if (ArenaLayout.SECTORS[i] == biome) index = i;
                 for (int i = 0; i < 3; i++) {
-                    double ang = Math.toRadians(biome == ArenaLayout.JUNGLE ? 270 : 0) + (rnd.nextDouble() - 0.5);
-                    double dist = arena.radius * (0.35 + rnd.nextDouble() * 0.4);
-                    double x = arena.cx + Math.sin(ang) * dist, z = arena.cz - Math.cos(ang) * dist;
-                    if (biome == ArenaLayout.JUNGLE) {
-                        Mob monkey = spawn(level, EntityType.ZOMBIE, Kind.MONKEY, Component.literal("Monkey Mutt").withStyle(ChatFormatting.GOLD),
-                                x, groundY(level, x, z), z, null, now + stormTicks + 20 * 30);
-                        if (monkey != null) {
-                            monkey.setBaby(true);
-                            monkey.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 20 * 300, 0, false, false));
-                        }
-                    } else {
-                        spawn(level, EntityType.WOLF, Kind.WOLF, Component.literal("Wolf Mutt").withStyle(ChatFormatting.DARK_RED),
-                                x, groundY(level, x, z), z, null, now + stormTicks + 20 * 30);
-                    }
+                    int[] at = arena.sectorPoint(index, 0.35 + rnd.nextDouble() * 0.4, (rnd.nextDouble() - 0.5) * 30);
+                    stormMutt(level, biome, at[0] + 0.5, groundY(level, at[0], at[1]), at[1] + 0.5, null, gameTicks + stormTicks + 20 * 30);
                 }
             }
+        }
+    }
+
+    /** One of a storm's mutts, depending on the area. */
+    private void stormMutt(ServerLevel level, int biome, double x, double y, double z, ServerPlayer target, int expire) {
+        switch (biome) {
+            case ArenaLayout.JUNGLE -> {
+                Mob monkey = spawn(level, EntityType.ZOMBIE, Kind.MONKEY, Component.literal("Monkey Mutt").withStyle(ChatFormatting.GOLD), x, y, z, target, expire);
+                if (monkey != null) {
+                    monkey.setBaby(true);
+                    monkey.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 20 * 300, 0, false, false));
+                }
+            }
+            case ArenaLayout.CHERRY -> {
+                for (int n = 0; n < 2; n++) spawn(level, EntityType.VEX, Kind.TRACKER_JACKER, Component.literal("Tracker Jacker").withStyle(ChatFormatting.YELLOW),
+                        x + rnd.nextGaussian(), y + 4, z + rnd.nextGaussian(), target, expire);
+            }
+            case ArenaLayout.RUINS -> {
+                Mob pk = spawn(level, EntityType.SKELETON, Kind.PEACEKEEPER, Component.literal("Peacekeeper Mutt").withStyle(ChatFormatting.WHITE), x, y, z, target, expire);
+                if (pk != null) {
+                    pk.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_HELMET));
+                    pk.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_CHESTPLATE));
+                    pk.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_SWORD));
+                    pk.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 20 * 300, 0, false, false));
+                }
+            }
+            default -> spawn(level, EntityType.WOLF, Kind.WOLF, Component.literal("Wolf Mutt").withStyle(ChatFormatting.DARK_RED), x, y, z, target, expire);
         }
     }
 
     private void tickStorm(GameManager game, ArenaLayout arena, ServerLevel level, int now) {
         stormTicks--;
         if (stormTicks == 0) {
-            if (stormBiome == ArenaLayout.DESERT || stormBiome == ArenaLayout.SNOW) {
-                game.broadcastMsg(Msg.info("The " + (stormBiome == ArenaLayout.DESERT ? "sandstorm" : "blizzard") + " has passed."));
-            }
+            String gone = switch (stormBiome) {
+                case ArenaLayout.DESERT -> "sandstorm"; case ArenaLayout.SNOW -> "blizzard";
+                case ArenaLayout.BADLANDS -> "rockslide"; case ArenaLayout.SWAMP -> "toxic fog";
+                default -> null;
+            };
+            if (gone != null) game.broadcastMsg(Msg.info("The " + gone + " has passed."));
             stormBiome = -1;
             return;
         }
-        if (stormBiome != ArenaLayout.DESERT && stormBiome != ArenaLayout.SNOW) return;
         if (now % 10 != 0) return;
+        if (stormBiome == ArenaLayout.BADLANDS || stormBiome == ArenaLayout.SWAMP) {
+            boolean rocks = stormBiome == ArenaLayout.BADLANDS;
+            for (ServerPlayer p : game.aliveTributes()) {
+                if (arena.biome(p.getBlockX(), p.getBlockZ()) != stormBiome) continue;
+                if (rocks) {
+                    level.sendParticles(ParticleTypes.LARGE_SMOKE, p.getX(), p.getY() + 4, p.getZ(), GameManager.lite ? 8 : 25, 4, 2, 4, 0.02);
+                    level.sendParticles(ParticleTypes.EXPLOSION, p.getX() + (rnd.nextDouble() - 0.5) * 8, p.getY() + 1, p.getZ() + (rnd.nextDouble() - 0.5) * 8, 1, 0, 0, 0, 0);
+                    if (now % 40 == 0) {
+                        p.hurtServer(level, level.damageSources().fallingBlock(null), 3.0f);
+                        Msg.sound(p, SoundEvents.GRAVEL_BREAK, 1f, 0.5f);
+                    }
+                    p.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 0));
+                } else {
+                    level.sendParticles(ParticleTypes.ITEM_SLIME, p.getX(), p.getY() + 1, p.getZ(), GameManager.lite ? 10 : 30, 3, 1, 3, 0.02);
+                    level.sendParticles(ParticleTypes.CAMPFIRE_COSY_SMOKE, p.getX(), p.getY() + 0.5, p.getZ(), GameManager.lite ? 3 : 8, 3, 0.5, 3, 0.01);
+                    p.addEffect(new MobEffectInstance(MobEffects.POISON, 50, 0));
+                    p.addEffect(new MobEffectInstance(MobEffects.NAUSEA, 80, 0));
+                }
+            }
+            return;
+        }
+        if (stormBiome != ArenaLayout.DESERT && stormBiome != ArenaLayout.SNOW) return;
         boolean sand = stormBiome == ArenaLayout.DESERT;
         for (ServerPlayer p : game.aliveTributes()) {
             if (arena.biome(p.getBlockX(), p.getBlockZ()) != stormBiome) continue;
@@ -338,7 +378,7 @@ public class ArenaHazards {
     }
 
     private static double groundY(ServerLevel level, double x, double z) {
-        return level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, (int) Math.floor(x), (int) Math.floor(z));
+        return Ground.y(level, x, z);
     }
 
     /** Picks about a third of the living tributes (at least one) to be hunted. */

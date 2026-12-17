@@ -72,6 +72,7 @@ public final class ArenaLayout {
     /** Where tributes start, clear of the cornucopia. */
     public int pedestalRadius() {
         if (isClock()) return (int) Math.round((islandRadius() + lakeRadiusClock()) / 2); // plates in the water
+        if (isDome()) return domePedestalRadius(); // just outside the (bigger) cornucopia
         return isClassic() ? 22 : 16;
     }
 
@@ -501,8 +502,18 @@ public final class ArenaLayout {
     // ------------------------------------------------------------ deterministic randomness
 
     // ------------------------------------------------------------ the dome
+    //
+    // Eight areas round a central meadow, clockwise from north: forest, cherry grove, desert, badlands mesas,
+    // snowy mountains, swamp, jungle and ruins. A river runs in a ring through all of them with a bridge in
+    // each area. Each area has a lake, a landmark with loot and a hidden bunker. Sizes scale with the radius,
+    // so it works from a 240-block dome up to an 850-block event map.
 
-    public double domeHeightAt(double d) { return radius * 0.55; } // how tall the dome is at its centre
+    public static final int CHERRY = 4, BADLANDS = 5, SWAMP = 6, RUINS = 7;
+    /** The eight areas in clockwise order from north. */
+    public static final int[] SECTORS = {FOREST, CHERRY, DESERT, BADLANDS, SNOW, SWAMP, JUNGLE, RUINS};
+
+    /** Height of the dome above baseY at its middle: tall, but always under the world's ceiling. */
+    public double domeHeightAt(double d) { return Math.min(radius * 0.55, 315 - baseY); }
 
     /** The glass dome's height above baseY at distance d from the centre (an ellipse). */
     public int domeY(double d) {
@@ -510,67 +521,216 @@ public final class ArenaLayout {
         return (int) Math.floor(domeHeightAt(d) * Math.sqrt(1 - (d / radius) * (d / radius)));
     }
 
-    /** Clockwise angle from north with a wavy edge, so the biomes don't meet in straight lines. */
-    private double biomeAngle(int x, int z) {
+    /** How much bigger the cornucopia is on a big dome. */
+    /** The spectators' gallery hangs this high, under the dome's crown. */
+    public int galleryY() { return baseY + Math.max(30, domeY(14) - 14); }
+
+    public double domeScale() { return Math.max(1, Math.min(2.2, radius / 120.0)); }
+    public double domeCornucopiaRadius() { return 9.5 * domeScale(); }
+    int domePedestalRadius() { return (int) Math.round(domeCornucopiaRadius() + 9); }
+    double meadowRadius() { return domePedestalRadius() + 14; }
+    double riverRadius() { return radius * 0.42; }
+    double riverWidth() { return Math.max(5, radius * 0.02); }
+
+    /** Clockwise angle from north in degrees, with a wavy edge so the areas don't meet in straight lines. */
+    private double sectorAngle(int x, int z) {
         double a = Math.toDegrees(Math.atan2(x - cx, -(z - cz)));
         double d = dist(x, z);
-        return (a + 360 + 9 * Math.sin(d / 13.0) + 4 * Math.sin(d / 5.0 + 1)) % 360;
+        // gentle, wide curves (no saw-teeth): a big slow bend plus a smaller one, different for each border
+        int dx = x - cx, dz = z - cz; // smooth everywhere, so borders bend without breaking into slivers
+        double wob = 7 * Math.sin(dx / 53.0 + dz / 71.0) + 3 * Math.sin(dz / 29.0 - dx / 37.0 + 1);
+        return (a + 360 + wob * Math.min(1, d / 60.0)) % 360;
     }
 
-    /** Which biome a spot is in: FOREST (north), DESERT (east), SNOW (south), JUNGLE (west) or the central MEADOW. */
+    /** Which area a spot is in (one of SECTORS, or MEADOW in the middle). */
     public int biome(int x, int z) {
         double d = dist(x, z);
         double angle = Math.atan2(z - cz, x - cx);
-        if (d < 30 + 4 * Math.sin(angle * 5)) return MEADOW;
-        double a = biomeAngle(x, z);
-        if (a >= 315 || a < 45) return FOREST;
-        if (a < 135) return DESERT;
-        if (a < 225) return SNOW;
-        return JUNGLE;
+        if (d < meadowRadius() + 4 * Math.sin(angle * 5)) return MEADOW;
+        return SECTORS[(int) (((sectorAngle(x, z) + 22.5) % 360) / 45)];
     }
 
-    /** Centre of each biome's water: a pond, an oasis, a frozen lake and a jungle lake (as fractions of the radius). */
-    private static final double[][] DOME_WATER = {{0.0, -0.6, 0.11}, {0.58, 0.05, 0.08}, {-0.05, 0.6, 0.13}, {-0.6, -0.08, 0.13}};
+    /** Centre of an area (index 0-7 in SECTORS) at a fraction of the radius. */
+    public int[] sectorPoint(int index, double fraction, double extraDegrees) {
+        double ang = Math.toRadians(index * 45 + extraDegrees);
+        return new int[]{(int) Math.round(cx + Math.sin(ang) * radius * fraction), (int) Math.round(cz - Math.cos(ang) * radius * fraction)};
+    }
+
+    // where things go in each area, as fractions of the radius
+    static final double LANDMARK_AT = 0.62, LAKE_AT = 0.80, BUNKER_AT = 0.88;
+    /** Flat ground round each landmark (blocks). */
+    public static final int[] LANDMARK_PAD = {9, 12, 18, 13, 14, 9, 16, 18};
+
+    private double riverDist(int x, int z) {
+        double d = dist(x, z);
+        double ang = Math.atan2(z - cz, x - cx);
+        double wob = radius * 0.03 * Math.sin(ang * 3 + 0.7) + radius * 0.012 * Math.sin(ang * 7);
+        return Math.abs(d - (riverRadius() + wob)) - riverWidth() / 2;
+    }
+
+    /** Swamp pools: little ponds all over the swamp. */
+    private double poolDist(int x, int z) {
+        // three waves at odd angles and sizes, so the pools come out irregular instead of in a pattern
+        double v = Math.sin(x * 0.071 + z * 0.023) + Math.sin(z * 0.089 - x * 0.037 + 1.3) * 0.8
+                + Math.sin((x * 0.6 + z) * 0.131 + 2.1) * 0.55 + Math.sin(x * 0.19 + 0.4) * Math.sin(z * 0.17) * 0.35;
+        return (1.45 - v) * 4;
+    }
 
     /** Distance from the edge of the nearest water (negative inside it). */
     public double domeWaterDist(int x, int z) {
-        double best = 1e9;
-        for (double[] w : DOME_WATER) {
-            double wx = cx + w[0] * radius, wz = cz + w[1] * radius, wr = w[2] * radius;
-            double wobble = 2 * Math.sin((x + z) / 7.0);
-            best = Math.min(best, Math.hypot(x - wx, z - wz) - wr - wobble);
+        double d = dist(x, z);
+        if (d > radius - 6 || d < meadowRadius()) return 99;
+        double best = riverDist(x, z);
+        for (int i = 0; i < 8; i++) {
+            if (SECTORS[i] == BADLANDS || SECTORS[i] == RUINS) continue; // dry areas
+            int[] c = sectorPoint(i, LAKE_AT, 0);
+            double r = radius * (SECTORS[i] == SNOW ? 0.07 : 0.055);
+            best = Math.min(best, Math.hypot(x - c[0], z - c[1]) - r - 2 * Math.sin((x + z) / 7.0));
+        }
+        if (biome(x, z) == SWAMP) best = Math.min(best, poolDist(x, z));
+        // landmarks and bridges stay dry
+        for (int i = 0; i < 8; i++) {
+            int[] c = sectorPoint(i, LANDMARK_AT, 0);
+            if (Math.hypot(x - c[0], z - c[1]) < LANDMARK_PAD[i] + 3) return Math.max(best, 3);
         }
         return best;
     }
 
-    /** Where the snowy peak stands, south-east of the frozen lake. */
-    public double peakDist(int x, int z) {
-        return Math.hypot(x - (cx + radius * 0.32), z - (cz + radius * 0.55));
+    /** True on the bridge decks that cross the river in each area. */
+    public boolean isBridge(int x, int z) {
+        if (riverDist(x, z) > 2.5) return false;
+        double a = (Math.toDegrees(Math.atan2(x - cx, -(z - cz))) + 360) % 360;
+        double off = Math.abs(((a + 22.5) % 45) - 22.5); // degrees from an area's middle
+        return Math.toRadians(off) * dist(x, z) <= 2.6;
+    }
+
+    /** The raw shape of each area, before blending and flattening (blocks above baseY). */
+    private double sectorHeight(int sector, int x, int z) {
+        double big = Math.min(1.6, radius / 260.0); // bigger domes get bigger hills
+        return switch (sector) {
+            case FOREST -> 2 + big * (3 * Math.sin(x * 0.05 + 1) * Math.cos(z * 0.045) + 1.5 * Math.sin(z * 0.11)) + 1.5;
+            case CHERRY -> 3 + big * (4 * Math.sin(x * 0.035) * Math.sin(z * 0.04) + 1.5 * Math.cos((x - z) * 0.08)) + 2;
+            case DESERT -> 3 + 4 * Math.sin(x * 0.07 + z * 0.02) * Math.cos(z * 0.05) + 2 * Math.sin((x - z) * 0.04) + 2;
+            case BADLANDS -> { // flat-topped mesas with terraced cliffs, and canyon floors between them
+                double n = Math.sin(x * 0.028) * Math.cos(z * 0.033) + 0.6 * Math.sin((x + z) * 0.047);
+                if (n > 0.75) yield 22 * big;
+                if (n > 0.45) yield 15 * big;
+                if (n > 0.3) yield 8 * big;
+                yield 2 + 1.5 * Math.sin(x * 0.1);
+            }
+            case SNOW -> {
+                double h = 4 + 2.5 * Math.sin(x * 0.06) * Math.cos(z * 0.05);
+                double peakH = Math.min(60, radius * 0.13), peakR = radius * 0.09;
+                double[][] peaks = {{0.56, -10, 1.0}, {0.70, 9, 0.8}, {0.83, -4, 0.65}, {0.50, 14, 0.55}};
+                for (double[] pk : peaks) {
+                    int[] c = sectorPoint(4, pk[0], pk[1]);
+                    double dd = Math.hypot(x - c[0], z - c[1]);
+                    if (dd < peakR) h = Math.max(h, peakH * pk[2] * Math.pow(1 - dd / peakR, 1.5) + 3);
+                }
+                yield h;
+            }
+            case SWAMP -> 1 + 1.2 * Math.sin(x * 0.09) * Math.cos(z * 0.08);
+            case JUNGLE -> 3 + big * (4 * Math.sin(x * 0.08) * Math.sin(z * 0.07) + 2 * Math.cos((x + z) * 0.12)) + 1;
+            case RUINS -> 2 + 1.5 * Math.sin(x * 0.06) * Math.cos(z * 0.05);
+            default -> 0;
+        };
+    }
+
+    /** The shape of the ground, blended across the borders between areas so there are no walls. */
+    private double blendedHeight(int x, int z) {
+        double d = dist(x, z);
+        double a = (sectorAngle(x, z) + 22.5) % 360;
+        int i = (int) (a / 45);
+        double f = (a - i * 45) / 45;                 // 0..1 across the area
+        double toBorder = Math.min(f, 1 - f) * Math.toRadians(45) * d;
+        double h = sectorHeight(SECTORS[i], x, z);
+        if (toBorder < 22) {
+            int j = (f < 0.5 ? i + 7 : i + 1) % 8;
+            double t = 0.5 * (1 - toBorder / 22);
+            h = h * (1 - t) + sectorHeight(SECTORS[j], x, z) * t;
+        }
+        return h;
+    }
+
+    /** Ground level of each landmark's flat pad (blocks above baseY). */
+    public int landmarkBase(int index) {
+        int[] c = sectorPoint(index, LANDMARK_AT, 0);
+        return (int) Math.round(Math.max(1, Math.min(blendedHeight(c[0], c[1]), SECTORS[index] == SNOW ? 10 : 30)));
     }
 
     private int domeHeight(int x, int z) {
         double d = dist(x, z);
         if (d > radius - 4) return baseY;
-        if (d < 26) return baseY; // flat meadow round the cornucopia
-        double rise = Math.min(1, (d - 26) / 14.0); // smooth out of the meadow
-        int b = biome(x, z);
-        double h = switch (b) {
-            case DESERT -> 3.5 * Math.sin(x * 0.09 + z * 0.03) * Math.cos(z * 0.07) + 2 * Math.sin((x - z) * 0.05) + 2;
-            case SNOW -> {
-                double pk = peakDist(x, z), pr = radius * 0.17;
-                double peak = pk < pr ? 28 * Math.pow(1 - pk / pr, 1.6) : 0;
-                yield 2 + 2.5 * Math.sin(x * 0.06) * Math.cos(z * 0.05) + peak;
+        double mr = meadowRadius();
+        if (d < mr - 4) return baseY; // flat meadow round the cornucopia
+        double rise = Math.min(1, (d - (mr - 4)) / 20.0);
+        double h = blendedHeight(x, z);
+        double edge = Math.min(1, (radius - 4 - d) / 14.0); // ease down to the dome's foot
+        h *= rise * Math.max(0, edge);
+        // flat pads round the landmarks
+        for (int i = 0; i < 8; i++) {
+            int[] c = sectorPoint(i, LANDMARK_AT, 0);
+            double ld = Math.hypot(x - c[0], z - c[1]), pad = LANDMARK_PAD[i];
+            if (ld < pad + 8) {
+                double t = ld <= pad ? 1 : 1 - (ld - pad) / 8;
+                h = h * (1 - t) + landmarkBase(i) * t;
             }
-            case JUNGLE -> 2 + 3 * Math.sin(x * 0.11) * Math.sin(z * 0.09) + 1.5 * Math.cos((x + z) * 0.15);
-            case FOREST -> 1.5 + 2.5 * Math.sin(x * 0.07 + 1) * Math.cos(z * 0.06) + Math.sin(z * 0.13);
-            default -> 0;
-        };
-        // ease the edge down to the dome's foot
-        double edge = Math.min(1, (radius - 4 - d) / 10.0);
-        h *= rise * edge;
+        }
         double wd = domeWaterDist(x, z);
         if (wd < 4) h = Math.min(h, Math.max(0, wd)); // flat shores round the water
         return baseY + (int) Math.round(Math.max(0, h));
+    }
+
+    /** A loot spot: x, y, z and tier (0 common, 1 rare). */
+    public java.util.List<int[]> domeChestSpots() {
+        java.util.List<int[]> out = new java.util.ArrayList<>();
+        if (!isDome()) return out;
+        for (int i = 0; i < 8; i++) {
+            int[] c = sectorPoint(i, LANDMARK_AT, 0);
+            int g = baseY + landmarkBase(i) + 1; // first block above the pad
+            switch (SECTORS[i]) {
+                case FOREST -> { out.add(new int[]{c[0] + 1, g, c[1] + 1, 0}); out.add(new int[]{c[0], g + 22, c[1] - 1, 1}); }  // watchtower
+                case CHERRY -> { out.add(new int[]{c[0] - 2, g + 2, c[1], 1}); out.add(new int[]{c[0] + 2, g + 2, c[1], 0}); } // pavilion
+                case DESERT -> { out.add(new int[]{c[0] - 2, g, c[1], 1}); out.add(new int[]{c[0] + 2, g, c[1], 1}); }     // pyramid chamber
+                case BADLANDS -> { out.add(new int[]{c[0], g, c[1], 1}); out.add(new int[]{c[0] + 8, g + 7, c[1] + 8, 0}); } // fort and its tower
+                case SNOW -> { out.add(new int[]{c[0], g, c[1], 1}); out.add(new int[]{c[0] - 9, g + 9, c[1] - 9, 0}); }   // ice fortress
+                case SWAMP -> { out.add(new int[]{c[0] + 2, g + 4, c[1] + 2, 1}); }                                           // stilt hut
+                case JUNGLE -> { out.add(new int[]{c[0], g + 13, c[1], 1}); out.add(new int[]{c[0] + 1, g + 13, c[1], 0}); } // temple shrine
+                case RUINS -> { out.add(new int[]{c[0], g, c[1], 1}); out.add(new int[]{c[0] - 12, g, c[1] + 12, 0}); out.add(new int[]{c[0] + 12, g, c[1] - 12, 0}); }
+                default -> {}
+            }
+            int[] bk = sectorPoint(i, BUNKER_AT, 14);
+            int floor = bunkerFloor(i);
+            out.add(new int[]{bk[0] - 3, floor + 1, bk[1] - 3, 1});
+            out.add(new int[]{bk[0] + 3, floor + 1, bk[1] - 3, 1});
+        }
+        return out;
+    }
+
+    /** The floor of each area's hidden bunker (a solid block; the room is above it). */
+    public int bunkerFloor(int index) {
+        int[] bk = sectorPoint(index, BUNKER_AT, 14);
+        return Math.min(height(bk[0], bk[1]), baseY + 6) - 9;
+    }
+
+    /** Hidden pressure plate traps: x, y (the plate), z. A ring round each landmark plus some along the river. */
+    public java.util.List<int[]> domeTrapSpots() {
+        java.util.List<int[]> out = new java.util.ArrayList<>();
+        if (!isDome()) return out;
+        for (int i = 0; i < 8; i++) {
+            int[] c = sectorPoint(i, LANDMARK_AT, 0);
+            for (int k = 0; k < 5; k++) {
+                double ang = Math.toRadians(k * 72 + i * 11);
+                int r = LANDMARK_PAD[i] + 4;
+                int x = (int) Math.round(c[0] + Math.cos(ang) * r), z = (int) Math.round(c[1] + Math.sin(ang) * r);
+                if (!isWater(x, z) && !isBridge(x, z)) out.add(new int[]{x, height(x, z) + 1, z});
+            }
+            for (int k = 0; k < 3; k++) {
+                int[] p = sectorPoint(i, 0.30 + k * 0.17, 17 + k * 6);
+                if (!isWater(p[0], p[1]) && !isBridge(p[0], p[1])) out.add(new int[]{p[0], height(p[0], p[1]) + 1, p[1]});
+            }
+        }
+        return out;
     }
 
     public static int hash(int x, int z, int salt) {

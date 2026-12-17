@@ -205,6 +205,19 @@ public final class HGCommands {
                             game.setCenter(pos.x, pos.z);
                             return ok(ctx, "Arena centre set to " + (int) pos.x + ", " + (int) pos.z + ".");
                         }))
+                .then(Commands.literal("watch").executes(ctx -> {
+                    ServerPlayer p = ctx.getSource().getPlayerOrException();
+                    String err = game.watch(p);
+                    return err == null ? ok(ctx, "Welcome to the gallery. Enjoy the show!") : fail(ctx, err);
+                }))
+                .then(Commands.literal("eventpreset")
+                        .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                        .executes(ctx -> {
+                            if (game.isRunning()) return fail(ctx, "Stop the match first.");
+                            ctx.getSource().sendSuccess(() -> Msg.info("Event settings for 24 players:"), false);
+                            for (String line : game.eventPreset()) ctx.getSource().sendSuccess(() -> Component.literal("  - " + line).withStyle(ChatFormatting.GRAY), false);
+                            return ok(ctx, "Saved. Now stand where you want the middle and run /hg arena build dome confirm (it takes a while).");
+                        }))
                 .then(Commands.literal("radius")
                         .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
                         .then(Commands.argument("blocks", IntegerArgumentType.integer(30, 2000))
@@ -380,7 +393,8 @@ public final class HGCommands {
                 "Ops: /hg district <n> <player> - put someone in a district",
                 "/hg vote <arena> - vote for the arena, /hg train - training for a score",
                 "/hg stats [player], /hg top [wins|kills|games] - stats and leaderboard",
-                "Ops: /hg start, /hg stop, /hg setcenter, /hg radius <n>, /hg reload",
+                "Ops: /hg start, /hg stop, /hg setcenter, /hg radius <n>, /hg reload, /hg eventpreset",
+                "/hg watch - spectators: go to the Dome's viewing gallery",
                 "Ops: /hg settings, /hg set <setting> <value>",
                 "Ops: /hg lobby build confirm (the Capitol hub), /hg arena use <arena>, /hg arena voting <true/false>",
                 "Ops: /hg arena build <first|tenth|paradise|classic|clock> confirm, /hg arena cornucopia, /hg arena hazards <true/false>, /hg arena forget",

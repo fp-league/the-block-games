@@ -6,6 +6,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.SweetBerryBushBlock;
 import net.minecraft.world.level.block.LadderBlock;
@@ -32,6 +33,8 @@ public class ArenaBuilder {
     private final Runnable onDone;
     private final int side, total;
     private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+    private java.util.List<Runnable> jobs; // the dome's last pass
+    private int jobIndex;
 
     private int stage = 0; // 0 terrain, 1 decoration
     private int index = 0;
@@ -59,6 +62,13 @@ public class ArenaBuilder {
 
     /** Does one tick of work. Returns true when the arena is finished. */
     public boolean tick() {
+        if (jobs != null) { // the last pass: landmarks, bridges, bunkers, a few per tick
+            long until = System.nanoTime() + GameManager.buildMillis * 1_000_000L;
+            while (jobIndex < jobs.size() && System.nanoTime() < until) jobs.get(jobIndex++).run();
+            if (jobIndex < jobs.size()) return false;
+            onDone.run();
+            return true;
+        }
         int budget = stage == 0 ? 300 : 500; // big trees make decoration heavier
         long stopAt = System.nanoTime() + GameManager.buildMillis * 1_000_000L; // stop early if the tick is getting long
         int stages = a.isDome() ? 3 : 2; // the dome arena has a third pass: the glass dome itself
@@ -71,7 +81,11 @@ public class ArenaBuilder {
                 } else if (stage < stages) {
                     say("Raising the glass dome...");
                 } else {
-                    if (a.isDome()) buildDomeCornucopia();
+                    if (a.isDome()) {
+                        jobs = domeJobs();
+                        say("Dome raised. Building the cornucopia, landmarks, bridges and bunkers...");
+                        return false;
+                    }
                     if (a.isParadise()) {
                         buildCornucopia();
                         buildTankChamber();
@@ -135,7 +149,7 @@ public class ArenaBuilder {
         int depth = top - y;
         int n = ArenaLayout.hash(x, y * 31 + z, 11);
         if (a.isStadium()) return stadiumSolid(x, z, depth, n);
-        if (a.isDome()) return domeSolid(x, z, depth, n, water, h);
+        if (a.isDome()) return domeSolid(x, y, z, depth, n, water, h);
 
         if (a.isRavine(x, z)) {
             return depth == 0 ? Blocks.BLACKSTONE.defaultBlockState()
@@ -1045,31 +1059,55 @@ public class ArenaBuilder {
 
     // ------------------------------------------------------------ the dome arena
 
-    private BlockState domeSolid(int x, int z, int depth, int n, boolean water, int h) {
+    private static final Block[] STRATA = {Blocks.TERRACOTTA, Blocks.ORANGE_TERRACOTTA, Blocks.YELLOW_TERRACOTTA,
+            Blocks.TERRACOTTA, Blocks.RED_TERRACOTTA, Blocks.WHITE_TERRACOTTA, Blocks.BROWN_TERRACOTTA, Blocks.ORANGE_TERRACOTTA};
+
+    private BlockState domeSolid(int x, int y, int z, int depth, int n, boolean water, int h) {
         int biome = a.biome(x, z);
         if (water) {
             if (depth == 0) return biome == ArenaLayout.SNOW ? Blocks.GRAVEL.defaultBlockState()
+                    : biome == ArenaLayout.SWAMP ? Blocks.MUD.defaultBlockState()
                     : n % 3 == 0 ? Blocks.CLAY.defaultBlockState() : Blocks.SAND.defaultBlockState();
             return depth < 3 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
         }
-        if (a.isBeach(x, z)) return depth < 3 ? Blocks.SAND.defaultBlockState() : Blocks.SANDSTONE.defaultBlockState();
+        if (a.isBeach(x, z) && biome != ArenaLayout.BADLANDS) return depth < 3 ? Blocks.SAND.defaultBlockState() : Blocks.SANDSTONE.defaultBlockState();
+        int rise = h - a.baseY;
         switch (biome) {
             case ArenaLayout.DESERT -> {
                 if (depth < 3) return n % 45 == 0 && depth == 0 ? Blocks.RED_SAND.defaultBlockState() : Blocks.SAND.defaultBlockState();
                 return depth < 6 ? Blocks.SANDSTONE.defaultBlockState() : Blocks.STONE.defaultBlockState();
             }
+            case ArenaLayout.BADLANDS -> {
+                if (rise <= 3) return depth < 2 ? Blocks.RED_SAND.defaultBlockState() : Blocks.TERRACOTTA.defaultBlockState();
+                if (depth == 0 && rise >= 15 && n % 3 == 0) return Blocks.COARSE_DIRT.defaultBlockState(); // scrubby mesa tops
+                return STRATA[Math.floorMod(y, STRATA.length)].defaultBlockState();               // coloured bands in the cliffs
+            }
             case ArenaLayout.SNOW -> {
-                int rise = h - a.baseY;
-                if (rise > 12 && depth == 0 && n % 4 == 0) return Blocks.PACKED_ICE.defaultBlockState();
-                if (rise > 8 && depth > 0) return Blocks.STONE.defaultBlockState();
+                if (rise > 14 && depth == 0 && n % 4 == 0) return Blocks.PACKED_ICE.defaultBlockState();
+                if (rise > 9 && depth > 0) return n % 6 == 0 ? Blocks.CALCITE.defaultBlockState() : Blocks.STONE.defaultBlockState();
                 return depth == 0 ? Blocks.SNOW_BLOCK.defaultBlockState() : depth < 3 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
             }
             case ArenaLayout.JUNGLE -> {
                 if (depth == 0) return n % 9 == 0 ? Blocks.MOSS_BLOCK.defaultBlockState() : Blocks.GRASS_BLOCK.defaultBlockState();
                 return depth < 4 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
             }
-            case ArenaLayout.FOREST -> {
-                if (depth == 0) return n % 11 == 0 ? Blocks.PODZOL.defaultBlockState() : Blocks.GRASS_BLOCK.defaultBlockState();
+            case ArenaLayout.SWAMP -> {
+                if (depth == 0) return n % 4 == 0 ? Blocks.MUD.defaultBlockState() : n % 7 == 0 ? Blocks.MOSS_BLOCK.defaultBlockState() : Blocks.GRASS_BLOCK.defaultBlockState();
+                return depth < 3 ? Blocks.MUD.defaultBlockState() : Blocks.STONE.defaultBlockState();
+            }
+            case ArenaLayout.RUINS -> {
+                if (depth == 0) {
+                    int r = n % 12;
+                    if (r == 0) return Blocks.GRAVEL.defaultBlockState();
+                    if (r == 1) return Blocks.COBBLESTONE.defaultBlockState();
+                    if (r == 2) return Blocks.MOSSY_COBBLESTONE.defaultBlockState();
+                    if (r == 3) return Blocks.COARSE_DIRT.defaultBlockState();
+                    return Blocks.GRASS_BLOCK.defaultBlockState();
+                }
+                return depth < 3 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
+            }
+            case ArenaLayout.FOREST, ArenaLayout.CHERRY -> {
+                if (depth == 0) return n % 11 == 0 && biome == ArenaLayout.FOREST ? Blocks.PODZOL.defaultBlockState() : Blocks.GRASS_BLOCK.defaultBlockState();
                 return depth < 4 ? Blocks.DIRT.defaultBlockState() : Blocks.STONE.defaultBlockState();
             }
             default -> {
@@ -1078,31 +1116,47 @@ public class ArenaBuilder {
         }
     }
 
+    /** True near a landmark's pad, where nothing is planted so the building has room. */
+    private boolean nearLandmark(int x, int z) {
+        for (int i = 0; i < 8; i++) {
+            int[] c = a.sectorPoint(i, 0.62, 0);
+            if (Math.hypot(x - c[0], z - c[1]) < ArenaLayout.LANDMARK_PAD[i] + 3) return true;
+        }
+        return false;
+    }
+
     private void decorateDome(int x, int z, int h, int r) {
         double d = a.dist(x, z);
-        if (d > a.radius - 6 || d < 10) return; // keep the cornucopia and the dome's foot clear
+        if (d > a.radius - 6 || d < a.domeCornucopiaRadius() + 2) return; // keep the cornucopia and the dome's foot clear
         int biome = a.biome(x, z);
         if (a.isWater(x, z)) {
-            if ((biome == ArenaLayout.FOREST || biome == ArenaLayout.JUNGLE) && r % 100 < 8) set(x, h, z, Blocks.LILY_PAD.defaultBlockState());
+            if ((biome == ArenaLayout.FOREST || biome == ArenaLayout.JUNGLE || biome == ArenaLayout.SWAMP || biome == ArenaLayout.CHERRY)
+                    && r % 100 < (biome == ArenaLayout.SWAMP ? 22 : 8)) set(x, h, z, Blocks.LILY_PAD.defaultBlockState());
             return;
         }
         if (!level.getBlockState(pos.set(x, h + 1, z)).isAir()) return; // a tree got here first
+        if (Math.abs(d - a.pedestalRadius()) < 3 || a.isBridge(x, z)) return;
+        boolean bigOk = !nearLandmark(x, z) && a.domeWaterDist(x, z) > 2; // no trees on the landmark pads or shores
         int roll = r % 1000;
-        boolean nearPedestals = Math.abs(d - a.pedestalRadius()) < 3;
-        if (nearPedestals) return;
         switch (biome) {
             case ArenaLayout.MEADOW -> {
-                if (d > 12 && roll < 60) set(x, h + 1, z, Blocks.SHORT_GRASS.defaultBlockState());
-                else if (d > 12 && roll < 80) set(x, h + 1, z, (r % 2 == 0 ? Blocks.CORNFLOWER : Blocks.OXEYE_DAISY).defaultBlockState());
+                if (d > a.domeCornucopiaRadius() + 4 && roll < 60) set(x, h + 1, z, Blocks.SHORT_GRASS.defaultBlockState());
+                else if (d > a.domeCornucopiaRadius() + 4 && roll < 80) set(x, h + 1, z, (r % 2 == 0 ? Blocks.CORNFLOWER : Blocks.OXEYE_DAISY).defaultBlockState());
             }
             case ArenaLayout.FOREST -> {
-                if (roll < 7) bigOak(x, h + 1, z, r, r % 3 == 0);
-                else if (roll < 22) tallBirch(x, h + 1, z, r);
-                else if (roll < 34) tree(x, h + 1, z, r);
-                else if (roll < 36) fallenLog(x, z, r, Blocks.OAK_LOG);
+                if (bigOk && roll < 7) bigOak(x, h + 1, z, r, r % 3 == 0);
+                else if (bigOk && roll < 22) tallBirch(x, h + 1, z, r);
+                else if (bigOk && roll < 34) tree(x, h + 1, z, r);
+                else if (bigOk && roll < 36) fallenLog(x, z, r, Blocks.OAK_LOG);
                 else if (roll < 180) set(x, h + 1, z, Blocks.SHORT_GRASS.defaultBlockState());
                 else if (roll < 200) set(x, h + 1, z, (r % 3 == 0 ? Blocks.POPPY : r % 3 == 1 ? Blocks.DANDELION : Blocks.LILY_OF_THE_VALLEY).defaultBlockState());
                 else if (roll < 215) set(x, h + 1, z, Blocks.SWEET_BERRY_BUSH.defaultBlockState());
+            }
+            case ArenaLayout.CHERRY -> {
+                if (bigOk && roll < 14) bigCherry(x, h + 1, z, r);
+                else if (roll < 260) set(x, h + 1, z, Blocks.PINK_PETALS.defaultBlockState());
+                else if (roll < 300) set(x, h + 1, z, Blocks.SHORT_GRASS.defaultBlockState());
+                else if (roll < 310) set(x, h + 1, z, (r % 2 == 0 ? Blocks.ALLIUM : Blocks.PINK_TULIP).defaultBlockState());
             }
             case ArenaLayout.DESERT -> {
                 if (a.isBeach(x, z)) { // the oasis: palms and reeds
@@ -1112,32 +1166,75 @@ public class ArenaBuilder {
                     }
                     return;
                 }
-                if (roll < 6) { // cactus
-                    for (int i = 1; i <= 2 + r % 3; i++) set(x, h + i, z, Blocks.CACTUS.defaultBlockState());
-                } else if (roll < 22) set(x, h + 1, z, Blocks.DEAD_BUSH.defaultBlockState());
-                else if (roll < 24) { // a sandstone ruin pillar
+                if (roll < 6) { for (int i = 1; i <= 2 + r % 3; i++) set(x, h + i, z, Blocks.CACTUS.defaultBlockState()); }
+                else if (roll < 22) set(x, h + 1, z, Blocks.DEAD_BUSH.defaultBlockState());
+                else if (bigOk && roll < 24) {
                     for (int i = 1; i <= 2 + r % 4; i++) set(x, h + i, z, (i == 1 ? Blocks.CHISELED_SANDSTONE : Blocks.CUT_SANDSTONE).defaultBlockState());
                 }
             }
+            case ArenaLayout.BADLANDS -> {
+                if (roll < 3) { for (int i = 1; i <= 1 + r % 3; i++) set(x, h + i, z, Blocks.CACTUS.defaultBlockState()); }
+                else if (roll < 30) set(x, h + 1, z, Blocks.DEAD_BUSH.defaultBlockState());
+                else if (bigOk && roll < 32 && h - a.baseY >= 15) tree(x, h + 1, z, r); // lonely trees on the mesa tops
+            }
             case ArenaLayout.SNOW -> {
                 int rise = h - a.baseY;
-                if (rise < 10 && roll < 20) megaSpruce(x, h + 1, z, r);
-                else if (rise < 14 && roll < 55) snowSpruce(x, h + 1, z, r);
+                if (bigOk && rise < 12 && roll < 20) megaSpruce(x, h + 1, z, r);
+                else if (bigOk && rise < 16 && roll < 55) snowSpruce(x, h + 1, z, r);
                 else if (roll < 75 && rise < 10) set(x, h + 1, z, Blocks.SWEET_BERRY_BUSH.defaultBlockState());
                 if (level.getBlockState(pos.set(x, h + 1, z)).isAir() && !level.getBlockState(pos.set(x, h, z)).is(Blocks.PACKED_ICE)) {
                     set(x, h + 1, z, Blocks.SNOW.defaultBlockState());
                 }
             }
+            case ArenaLayout.SWAMP -> {
+                if (bigOk && roll < 16) swampOak(x, h + 1, z, r);
+                else if (roll < 60) set(x, h + 1, z, Blocks.BLUE_ORCHID.defaultBlockState());
+                else if (roll < 200) set(x, h + 1, z, (r % 3 == 0 ? Blocks.FERN : Blocks.SHORT_GRASS).defaultBlockState());
+                else if (roll < 210) set(x, h + 1, z, (r % 2 == 0 ? Blocks.BROWN_MUSHROOM : Blocks.RED_MUSHROOM).defaultBlockState());
+            }
             case ArenaLayout.JUNGLE -> {
-                if (roll < 9) megaJungle(x, h + 1, z, r);
-                else if (roll < 45) jungleTree(x, h + 1, z, r);
-                else if (roll < 52) { // bamboo
-                    for (int i = 1; i <= 4 + r % 6; i++) set(x, h + i, z, Blocks.BAMBOO.defaultBlockState());
-                } else if (roll < 56) set(x, h + 1, z, Blocks.MELON.defaultBlockState());
+                if (bigOk && roll < 9) megaJungle(x, h + 1, z, r);
+                else if (bigOk && roll < 45) jungleTree(x, h + 1, z, r);
+                else if (roll < 52) { for (int i = 1; i <= 4 + r % 6; i++) set(x, h + i, z, Blocks.BAMBOO.defaultBlockState()); }
+                else if (roll < 56) set(x, h + 1, z, Blocks.MELON.defaultBlockState());
                 else if (roll < 330) set(x, h + 1, z, (r % 3 == 0 ? Blocks.FERN : Blocks.SHORT_GRASS).defaultBlockState());
                 else if (roll < 345) leafBush(x, h + 1, z);
             }
+            case ArenaLayout.RUINS -> {
+                if (bigOk && roll < 6) rubble(x, h, z, r);
+                else if (bigOk && roll < 9) tree(x, h + 1, z, r);
+                else if (roll < 120) set(x, h + 1, z, Blocks.SHORT_GRASS.defaultBlockState());
+                else if (roll < 130) set(x, h + 1, z, Blocks.COBWEB.defaultBlockState());
+            }
             default -> {}
+        }
+    }
+
+    /** An oak hung with leaves to the ground, for the swamp. */
+    private void swampOak(int x, int y, int z, int r) {
+        int height = 5 + r % 3;
+        BlockState log = Blocks.OAK_LOG.defaultBlockState(), leaf = leaves(Blocks.OAK_LEAVES);
+        for (int i = 0; i < height; i++) set(x, y + i, z, log);
+        for (int dy = height - 2; dy <= height; dy++) {
+            int rad = dy == height ? 2 : 3;
+            for (int dx = -rad; dx <= rad; dx++) for (int dz = -rad; dz <= rad; dz++) {
+                if (dx * dx + dz * dz <= rad * rad + 1) placeLeaf(x + dx, y + dy, z + dz, leaf);
+            }
+        }
+        for (int k = 0; k < 6; k++) { // drooping strands of leaves
+            int dx = (r >> (k * 2)) % 7 - 3, dz = (r >> (k * 2 + 1)) % 7 - 3;
+            for (int dy = 1; dy <= 2 + (r >> k) % 3; dy++) placeLeaf(x + dx, y + height - 2 - dy, z + dz, leaf);
+        }
+    }
+
+    /** A pile of broken masonry in the ruins. */
+    private void rubble(int x, int h, int z, int r) {
+        Block[] bits = {Blocks.STONE_BRICKS, Blocks.CRACKED_STONE_BRICKS, Blocks.MOSSY_STONE_BRICKS, Blocks.COBBLESTONE, Blocks.MOSSY_COBBLESTONE};
+        int tall = 1 + r % 4;
+        for (int i = 1; i <= tall; i++) set(x, h + i, z, bits[(r >> i) % bits.length].defaultBlockState());
+        for (int k = 0; k < 3; k++) {
+            int dx = (r >> (k + 3)) % 3 - 1, dz = (r >> (k + 5)) % 3 - 1;
+            if (dx != 0 || dz != 0) set(x + dx, h + 1, z + dz, bits[(r >> k) % bits.length].defaultBlockState());
         }
     }
 
@@ -1188,34 +1285,48 @@ public class ArenaBuilder {
     }
 
     /**
-     * The dome's cornucopia (an original design): a round quartz platform with a gold rim, eight gold pillars,
-     * and a little glass dome with gold ribs, open at the sides so tributes can run in from every direction.
+     * The dome's cornucopia (an original design): a round quartz platform with a gold rim, a ring of gold pillars,
+     * and a glass dome with gold ribs on top, open at the sides so tributes can run in from every direction.
+     * It grows with the arena: on an 850-block map it's more than twice the size.
      */
     private void buildDomeCornucopia() {
         int cx = a.cx, cz = a.cz, b = a.baseY;
-        for (int x = cx - 10; x <= cx + 10; x++) {
-            for (int z = cz - 10; z <= cz + 10; z++) {
+        double k = a.domeScale(), R = a.domeCornucopiaRadius();
+        int reach = (int) Math.ceil(R) + 1;
+        int pillarTop = b + 2 + (int) Math.round(6 * k);
+        double domeR = 8.0 * k;
+        int clearTo = pillarTop + (int) Math.ceil(domeR / 1.1) + 4;
+        for (int x = cx - reach; x <= cx + reach; x++) {
+            for (int z = cz - reach; z <= cz + reach; z++) {
                 double d = Math.hypot(x - cx, z - cz);
-                if (d > 9.5) continue;
-                set(x, b + 1, z, (d > 8.5 ? Blocks.GOLD_BLOCK : (Math.floorMod(x + z, 2) == 0 ? Blocks.SMOOTH_QUARTZ : Blocks.QUARTZ_BRICKS)).defaultBlockState());
-                for (int y = b + 2; y <= b + 18; y++) set(x, y, z, Blocks.AIR.defaultBlockState());
+                if (d > R) continue;
+                Block floor = d > R - 1 ? Blocks.GOLD_BLOCK : (d < 2.5 ? Blocks.CHISELED_QUARTZ_BLOCK
+                        : Math.floorMod(x + z, 2) == 0 ? Blocks.SMOOTH_QUARTZ : Blocks.QUARTZ_BRICKS);
+                set(x, b + 1, z, floor.defaultBlockState());
+                if (d > R - 1 - 3 * k && d < R - 1 && Math.floorMod((int) Math.round(Math.toDegrees(Math.atan2(z - cz, x - cx))), 30) < 4)
+                    set(x, b + 1, z, Blocks.GOLD_BLOCK.defaultBlockState()); // gold spokes out to the rim
+                for (int y = b + 2; y <= clearTo; y++) set(x, y, z, Blocks.AIR.defaultBlockState());
             }
         }
-        // eight pillars
-        for (int k = 0; k < 8; k++) {
-            double ang = k * Math.PI / 4 + Math.PI / 8;
-            int px = (int) Math.round(cx + Math.cos(ang) * 7.2), pz = (int) Math.round(cz + Math.sin(ang) * 7.2);
-            for (int y = b + 2; y <= b + 8; y++) set(px, y, pz, (y == b + 2 || y == b + 8 ? Blocks.GOLD_BLOCK : Blocks.QUARTZ_PILLAR).defaultBlockState());
+        int pillars = k > 1.5 ? 12 : 8;
+        double pr = 7.2 * k;
+        for (int i = 0; i < pillars; i++) {
+            double ang = i * Math.PI * 2 / pillars + Math.PI / pillars;
+            int px = (int) Math.round(cx + Math.cos(ang) * pr), pz = (int) Math.round(cz + Math.sin(ang) * pr);
+            for (int y = b + 2; y <= pillarTop; y++) {
+                BlockState st = (y == b + 2 || y == pillarTop ? Blocks.GOLD_BLOCK : Blocks.QUARTZ_PILLAR).defaultBlockState();
+                set(px, y, pz, st);
+                if (k > 1.5) { set(px + 1, y, pz, st); set(px, y, pz + 1, st); set(px + 1, y, pz + 1, st); } // thicker on big maps
+            }
         }
-        // the little glass dome on top of the pillars
-        double R = 8.0;
-        int base = b + 8;
-        for (int x = cx - 9; x <= cx + 9; x++) {
-            for (int z = cz - 9; z <= cz + 9; z++) {
-                for (int y = base; y <= base + 9; y++) {
+        int base = pillarTop;
+        int span = (int) Math.ceil(domeR) + 1;
+        for (int x = cx - span; x <= cx + span; x++) {
+            for (int z = cz - span; z <= cz + span; z++) {
+                for (int y = base; y <= base + (int) Math.ceil(domeR / 1.1) + 1; y++) {
                     double dx = x - cx, dz = z - cz, dy = (y - base) * 1.1;
                     double dist = Math.sqrt(dx * dx + dz * dz + dy * dy);
-                    if (dist > R || dist < R - 1.1) continue;
+                    if (dist > domeR || dist < domeR - 1.1) continue;
                     double ang = (Math.toDegrees(Math.atan2(dz, dx)) + 360) % 360;
                     double off = Math.abs(((ang + 22.5) % 45) - 22.5);
                     boolean rib = Math.toRadians(off) * Math.hypot(dx, dz) <= 0.6 || y == base;
@@ -1223,13 +1334,312 @@ public class ArenaBuilder {
                 }
             }
         }
-        set(cx, base + 9, cz, Blocks.GOLD_BLOCK.defaultBlockState());
-        set(cx, base + 10, cz, Blocks.END_ROD.defaultBlockState());
-        set(cx, base + 7, cz, Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
+        int top = base + (int) Math.floor(domeR / 1.1);
+        set(cx, top + 1, cz, Blocks.GOLD_BLOCK.defaultBlockState());
+        set(cx, top + 2, cz, Blocks.END_ROD.defaultBlockState());
+        set(cx, top - 1, cz, Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
     }
 
-    private static BlockState leaves(Block block) {
-        return block.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+    // ------------------------------------------------------------ the dome's landmarks, bridges, bunkers and traps
+
+    private java.util.List<Runnable> domeJobs() {
+        java.util.List<Runnable> list = new java.util.ArrayList<>();
+        list.add(this::buildDomeCornucopia);
+        list.add(this::gallery);
+        for (int i = 0; i < 8; i++) {
+            int idx = i;
+            list.add(() -> bridge(idx));
+            list.add(() -> landmark(idx));
+            list.add(() -> bunker(idx));
+        }
+        list.add(this::traps);
+        return list;
+    }
+
+    private BlockState st(Block b) { return b.defaultBlockState(); }
+
+    private void fill(int x0, int y0, int z0, int x1, int y1, int z1, BlockState state) {
+        for (int x = Math.min(x0, x1); x <= Math.max(x0, x1); x++)
+            for (int y = Math.min(y0, y1); y <= Math.max(y0, y1); y++)
+                for (int z = Math.min(z0, z1); z <= Math.max(z0, z1); z++) set(x, y, z, state);
+    }
+
+    private BlockState ladder(net.minecraft.core.Direction facing) {
+        return Blocks.LADDER.defaultBlockState().setValue(net.minecraft.world.level.block.LadderBlock.FACING, facing);
+    }
+
+    /** A ring-shaped viewing gallery hanging under the dome's crown, for spectators (/hg watch). */
+    private void gallery() {
+        int y = a.galleryY();
+        for (int x = a.cx - 17; x <= a.cx + 17; x++) {
+            for (int z = a.cz - 17; z <= a.cz + 17; z++) {
+                double d = Math.hypot(x - a.cx, z - a.cz);
+                if (d < 9.5 || d > 16.5) continue;
+                set(x, y, z, st(d > 15.5 || d < 10.5 ? Blocks.GOLD_BLOCK : Blocks.LIGHT_GRAY_STAINED_GLASS));
+                if (d > 15.5 || d < 10.5) set(x, y + 1, z, st(Blocks.GLASS)); // a glass rail
+            }
+        }
+        for (int i = 0; i < 8; i++) { // chains up to the crown
+            double ang = i * Math.PI / 4;
+            int x = (int) Math.round(a.cx + Math.cos(ang) * 13), z = (int) Math.round(a.cz + Math.sin(ang) * 13);
+            int top = a.baseY + a.domeY(13) - 1;
+            for (int yy = y + 1; yy <= top; yy++) set(x, yy, z, st(Blocks.IRON_CHAIN));
+            set(x, y + 1, z, Blocks.LANTERN.defaultBlockState());
+        }
+    }
+
+    /** A wooden bridge across the river in an area, with rails and lanterns. */
+    private void bridge(int i) {
+        double ang = Math.toRadians(i * 45);
+        double sx = Math.sin(ang), sz = -Math.cos(ang), px = Math.cos(ang), pz = Math.sin(ang); // along, and across
+        double from = a.riverRadius() - a.riverWidth() - a.radius * 0.05, to = a.riverRadius() + a.riverWidth() + a.radius * 0.05;
+        int deck = a.baseY;
+        for (double t = from; t <= to; t += 0.5) {
+            for (int w = -3; w <= 3; w++) {
+                int x = (int) Math.round(a.cx + sx * t + px * w), z = (int) Math.round(a.cz + sz * t + pz * w);
+                boolean overWater = a.isWater(x, z);
+                boolean nearWater = overWater || a.domeWaterDist(x, z) < 2;
+                if (!nearWater) continue;
+                if (Math.abs(w) == 3) {
+                    set(x, deck, z, st(Blocks.SPRUCE_LOG));
+                    set(x, deck + 1, z, st(Blocks.SPRUCE_FENCE));
+                    if (Math.floorMod((int) Math.round(t), 7) == 0) set(x, deck + 2, z, Blocks.LANTERN.defaultBlockState());
+                } else {
+                    set(x, deck, z, st(Blocks.SPRUCE_PLANKS));
+                    for (int y = deck + 1; y <= deck + 3; y++) set(x, y, z, st(Blocks.AIR));
+                }
+                if (overWater && Math.abs(w) == 3 && Math.floorMod((int) Math.round(t), 6) == 0) { // posts down to the riverbed
+                    for (int y = deck - 1; y >= deck - 6; y--) {
+                        if (!level.getBlockState(pos.set(x, y, z)).getFluidState().isEmpty() || level.getBlockState(pos).isAir()) set(x, y, z, st(Blocks.SPRUCE_LOG));
+                        else break;
+                    }
+                }
+            }
+        }
+    }
+
+    private void landmark(int i) {
+        int[] c = a.sectorPoint(i, 0.62, 0);
+        int G = a.baseY + a.landmarkBase(i) + 1; // first block above the flat pad
+        int x = c[0], z = c[1];
+        // clear the pad of anything that grew there and make the ground solid
+        int pad = ArenaLayout.LANDMARK_PAD[i];
+        for (int dx = -pad; dx <= pad; dx++) for (int dz = -pad; dz <= pad; dz++) {
+            if (dx * dx + dz * dz > pad * pad) continue;
+            for (int y = G; y <= G + 30; y++) {
+                if (level.getBlockState(pos.set(x + dx, y, z + dz)).is(BlockTags.LEAVES) || level.getBlockState(pos).is(BlockTags.LOGS)
+                        || !level.getBlockState(pos).blocksMotion()) set(x + dx, y, z + dz, st(Blocks.AIR));
+            }
+        }
+        switch (ArenaLayout.SECTORS[i]) {
+            case ArenaLayout.FOREST -> watchtower(x, G, z);
+            case ArenaLayout.CHERRY -> pavilion(x, G, z);
+            case ArenaLayout.DESERT -> pyramid(x, G, z);
+            case ArenaLayout.BADLANDS -> canyonFort(x, G, z);
+            case ArenaLayout.SNOW -> iceFortress(x, G, z);
+            case ArenaLayout.SWAMP -> stiltHut(x, G, z);
+            case ArenaLayout.JUNGLE -> jungleTemple(x, G, z);
+            case ArenaLayout.RUINS -> ruinedCastle(x, G, z);
+            default -> {}
+        }
+    }
+
+    /** Forest: a tall timber watchtower with a lookout platform (loot at the bottom and at the top). */
+    private void watchtower(int x, int G, int z) {
+        for (int[] k : new int[][]{{-3, -3}, {3, -3}, {-3, 3}, {3, 3}}) fill(x + k[0], G, z + k[1], x + k[0], G + 25, z + k[1], st(Blocks.SPRUCE_LOG));
+        for (int lvl : new int[]{G + 7, G + 14}) { // cross beams
+            fill(x - 3, lvl, z - 3, x + 3, lvl, z - 3, st(Blocks.SPRUCE_PLANKS)); fill(x - 3, lvl, z + 3, x + 3, lvl, z + 3, st(Blocks.SPRUCE_PLANKS));
+            fill(x - 3, lvl, z - 3, x - 3, lvl, z + 3, st(Blocks.SPRUCE_PLANKS)); fill(x + 3, lvl, z - 3, x + 3, lvl, z + 3, st(Blocks.SPRUCE_PLANKS));
+        }
+        fill(x - 3, G + 21, z - 3, x + 3, G + 21, z + 3, st(Blocks.SPRUCE_PLANKS)); // lookout floor
+        for (int d = -3; d <= 3; d++) {
+            for (int[] e : new int[][]{{d, -3}, {d, 3}, {-3, d}, {3, d}}) if (Math.abs(e[0]) != 3 || Math.abs(e[1]) != 3) set(x + e[0], G + 22, z + e[1], st(Blocks.SPRUCE_FENCE));
+        }
+        fill(x - 4, G + 26, z - 4, x + 4, G + 26, z + 4, st(Blocks.DARK_OAK_PLANKS)); // roof
+        fill(x - 2, G + 27, z - 2, x + 2, G + 27, z + 2, st(Blocks.DARK_OAK_PLANKS));
+        // a ladder up the middle, against a log column
+        fill(x, G, z + 3, x, G + 21, z + 3, st(Blocks.SPRUCE_LOG));
+        for (int y = G; y <= G + 21; y++) set(x, y, z + 2, ladder(net.minecraft.core.Direction.NORTH));
+        set(x, G + 24, z, Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
+        set(x, G + 25, z, st(Blocks.SPRUCE_PLANKS));
+    }
+
+    /** Cherry grove: a raised stone pavilion with tiered roofs. */
+    private void pavilion(int x, int G, int z) {
+        fill(x - 7, G, z - 7, x + 7, G, z + 7, st(Blocks.STONE_BRICKS));
+        fill(x - 6, G + 1, z - 6, x + 6, G + 1, z + 6, st(Blocks.POLISHED_ANDESITE));
+        for (int[] k : new int[][]{{-5, -5}, {5, -5}, {-5, 5}, {5, 5}, {0, -5}, {0, 5}, {-5, 0}, {5, 0}})
+            fill(x + k[0], G + 2, z + k[1], x + k[0], G + 6, z + k[1], st(Blocks.CHERRY_LOG));
+        int[][] tiers = {{7, 7}, {5, 9}, {3, 11}, {1, 13}};
+        for (int[] t : tiers) fill(x - t[0], G + t[1], z - t[0], x + t[0], G + t[1], z + t[0], st(t[0] == 7 ? Blocks.CHERRY_PLANKS : t[0] == 1 ? Blocks.GOLD_BLOCK : Blocks.CHERRY_PLANKS));
+        for (int[] t : new int[][]{{6, 8}, {4, 10}, {2, 12}}) fill(x - t[0], G + t[1], z - t[0], x + t[0], G + t[1], z + t[0], st(Blocks.DARK_OAK_PLANKS));
+        for (int y = G + 2; y <= G + 6; y++) for (int dx = -4; dx <= 4; dx++) for (int dz = -4; dz <= 4; dz++) set(x + dx, y, z + dz, st(Blocks.AIR));
+        set(x, G + 6, z, Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
+        for (int dx = -8; dx <= 8; dx++) for (int dz = -8; dz <= 8; dz++) {
+            if (Math.abs(dx) == 8 || Math.abs(dz) == 8) if (ArenaLayout.hash(x + dx, z + dz, 3) % 2 == 0) set(x + dx, G, z + dz, st(Blocks.PINK_PETALS));
+        }
+    }
+
+    /** Desert: a sandstone pyramid with a tunnel into a treasure chamber. */
+    private void pyramid(int x, int G, int z) {
+        int half = 15;
+        for (int k = 0; k <= half; k++) {
+            int h = half - k;
+            Block b = k % 4 == 3 ? Blocks.SMOOTH_SANDSTONE : k == half ? Blocks.GOLD_BLOCK : Blocks.SANDSTONE;
+            fill(x - h, G + k, z - h, x + h, G + k, z + h, st(b));
+        }
+        fill(x - 4, G, z - 4, x + 4, G + 4, z + 4, st(Blocks.AIR));                 // the chamber
+        fill(x - 4, G - 1, z - 4, x + 4, G - 1, z + 4, st(Blocks.CHISELED_SANDSTONE));
+        fill(x - 1, G, z + 5, x + 1, G + 2, z + half + 1, st(Blocks.AIR));          // tunnel in from the south
+        for (int[] k : new int[][]{{-3, -3}, {3, -3}, {-3, 3}, {3, 3}})
+            set(x + k[0], G + 4, z + k[1], Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
+        fill(x - 2, G + 3, z + half - 1, x + 2, G + 3, z + half, st(Blocks.CHISELED_SANDSTONE)); // a carved lintel
+    }
+
+    /** Badlands: a terracotta fort with corner towers. */
+    private void canyonFort(int x, int G, int z) {
+        BlockState wall = st(Blocks.ORANGE_TERRACOTTA), trim = st(Blocks.RED_TERRACOTTA);
+        for (int d = -8; d <= 8; d++) {
+            for (int[] e : new int[][]{{d, -8}, {d, 8}, {-8, d}, {8, d}}) {
+                for (int y = G; y <= G + 5; y++) set(x + e[0], y, z + e[1], y == G + 5 ? trim : wall);
+                if (Math.floorMod(d, 2) == 0) set(x + e[0], G + 6, z + e[1], trim);
+            }
+        }
+        for (int[] e : new int[][]{{0, -8}, {0, 8}, {-8, 0}, {8, 0}}) // gates
+            for (int w = -1; w <= 1; w++) for (int y = G; y <= G + 3; y++)
+                set(x + e[0] + (e[0] == 0 ? w : 0), y, z + e[1] + (e[1] == 0 ? w : 0), st(Blocks.AIR));
+        for (int[] k : new int[][]{{-8, -8}, {8, -8}, {-8, 8}, {8, 8}}) {
+            fill(x + k[0] - 1, G, z + k[1] - 1, x + k[0] + 1, G + 6, z + k[1] + 1, st(Blocks.TERRACOTTA));
+            for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) if (dx != 0 || dz != 0) set(x + k[0] + dx, G + 7, z + k[1] + dz, trim);
+        }
+        set(x + 8, G + 7, z + 8, st(Blocks.AIR)); // the tower chest's spot
+        set(x + 8, G + 7, z + 7, st(Blocks.AIR));
+        set(x + 7, G + 7, z + 8, st(Blocks.AIR)); // step off the ladder onto the tower
+        for (int y = G; y <= G + 7; y++) set(x + 6, y, z + 8, ladder(net.minecraft.core.Direction.WEST));
+        fill(x - 2, G + 4, z - 2, x + 2, G + 4, z + 2, st(Blocks.DARK_OAK_PLANKS)); // shade over the middle
+        for (int[] k : new int[][]{{-2, -2}, {2, -2}, {-2, 2}, {2, 2}}) fill(x + k[0], G, z + k[1], x + k[0], G + 3, z + k[1], st(Blocks.DARK_OAK_FENCE));
+    }
+
+    /** Snowy mountains: an ice fortress with snow-capped towers. */
+    private void iceFortress(int x, int G, int z) {
+        for (int d = -9; d <= 9; d++) {
+            for (int[] e : new int[][]{{d, -9}, {d, 9}, {-9, d}, {9, d}}) {
+                for (int y = G; y <= G + 7; y++) set(x + e[0], y, z + e[1], st(y == G + 3 ? Blocks.BLUE_ICE : Blocks.PACKED_ICE));
+                if (Math.floorMod(d, 2) == 0) set(x + e[0], G + 8, z + e[1], st(Blocks.SNOW_BLOCK));
+            }
+        }
+        for (int[] e : new int[][]{{0, -9}, {0, 9}, {-9, 0}, {9, 0}})
+            for (int w = -1; w <= 1; w++) for (int y = G; y <= G + 4; y++)
+                set(x + e[0] + (e[0] == 0 ? w : 0), y, z + e[1] + (e[1] == 0 ? w : 0), st(Blocks.AIR));
+        for (int[] k : new int[][]{{-9, -9}, {9, -9}, {-9, 9}, {9, 9}}) {
+            fill(x + k[0] - 1, G, z + k[1] - 1, x + k[0] + 1, G + 8, z + k[1] + 1, st(Blocks.PACKED_ICE));
+            for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) if (dx != 0 || dz != 0) set(x + k[0] + dx, G + 9, z + k[1] + dz, st(Blocks.SNOW_BLOCK));
+            fill(x + k[0], G + 10, z + k[1], x + k[0], G + 12, z + k[1], st(Blocks.BLUE_ICE));
+        }
+        set(x - 9, G + 9, z - 9, st(Blocks.AIR)); // the tower chest's spot
+        set(x - 9, G + 10, z - 9, st(Blocks.AIR));
+        set(x - 9, G + 11, z - 9, st(Blocks.AIR));
+        set(x - 8, G + 9, z - 9, st(Blocks.AIR)); // step off the ladder onto the tower
+        for (int y = G; y <= G + 9; y++) set(x - 7, y, z - 9, ladder(net.minecraft.core.Direction.EAST));
+        for (int[] k : new int[][]{{-3, -3}, {3, -3}, {-3, 3}, {3, 3}}) fill(x + k[0], G, z + k[1], x + k[0], G + 4, z + k[1], st(Blocks.PACKED_ICE));
+        set(x, G + 5, z, st(Blocks.SEA_LANTERN));
+    }
+
+    /** Swamp: a hut on stilts with a ladder. */
+    private void stiltHut(int x, int G, int z) {
+        for (int[] k : new int[][]{{-3, -3}, {3, -3}, {-3, 3}, {3, 3}}) fill(x + k[0], G - 2, z + k[1], x + k[0], G + 6, z + k[1], st(Blocks.OAK_LOG));
+        fill(x - 3, G + 3, z - 3, x + 3, G + 3, z + 3, st(Blocks.SPRUCE_PLANKS));
+        for (int d = -3; d <= 3; d++) for (int[] e : new int[][]{{d, -3}, {d, 3}, {-3, d}, {3, d}}) {
+            for (int y = G + 4; y <= G + 6; y++) {
+                boolean window = y == G + 5 && Math.abs(d) == 1;
+                if (Math.abs(e[0]) == 3 && Math.abs(e[1]) == 3) continue;
+                set(x + e[0], y, z + e[1], st(window ? Blocks.AIR : Blocks.SPRUCE_PLANKS));
+            }
+        }
+        fill(x - 4, G + 7, z - 4, x + 4, G + 7, z + 4, st(Blocks.DARK_OAK_PLANKS));
+        fill(x - 2, G + 8, z - 2, x + 2, G + 8, z + 2, st(Blocks.DARK_OAK_PLANKS));
+        set(x, G + 4, z - 3, st(Blocks.AIR)); set(x, G + 5, z - 3, st(Blocks.AIR)); // door
+        fill(x, G, z - 3, x, G + 2, z - 3, st(Blocks.OAK_LOG));
+        for (int y = G; y <= G + 3; y++) set(x, y, z - 4, ladder(net.minecraft.core.Direction.NORTH));
+        set(x, G + 6, z, Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
+        set(x - 2, G + 4, z + 2, st(Blocks.CAULDRON));
+    }
+
+    /** Jungle: a stepped mossy temple with a shrine on top. */
+    private void jungleTemple(int x, int G, int z) {
+        Block[] stone = {Blocks.MOSSY_STONE_BRICKS, Blocks.STONE_BRICKS, Blocks.CRACKED_STONE_BRICKS, Blocks.MOSSY_COBBLESTONE};
+        for (int k = 0; k < 6; k++) {
+            int h = 13 - 2 * k;
+            for (int y = G + 2 * k; y <= G + 2 * k + 1; y++)
+                for (int dx = -h; dx <= h; dx++) for (int dz = -h; dz <= h; dz++)
+                    set(x + dx, y, z + dz, st(stone[ArenaLayout.hash(x + dx, z + dz + y, 9) % stone.length]));
+        }
+        fill(x - 3, G + 12, z - 3, x + 3, G + 12, z + 3, st(Blocks.CHISELED_STONE_BRICKS)); // shrine floor
+        for (int[] k : new int[][]{{-3, -3}, {3, -3}, {-3, 3}, {3, 3}}) fill(x + k[0], G + 13, z + k[1], x + k[0], G + 16, z + k[1], st(Blocks.MOSSY_STONE_BRICKS));
+        fill(x - 3, G + 17, z - 3, x + 3, G + 17, z + 3, st(Blocks.MOSSY_STONE_BRICKS));
+        fill(x - 1, G + 18, z - 1, x + 1, G + 18, z + 1, st(Blocks.GOLD_BLOCK));
+        // a staircase up the south face
+        for (int y = G; y <= G + 12; y++) fill(x - 1, y, z + 13 - (y - G), x + 1, y, z + 13 - (y - G), st(Blocks.STONE_BRICKS));
+        set(x, G + 16, z, Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
+    }
+
+    /** Ruins: a broken castle with crumbling walls, towers and a keep. */
+    private void ruinedCastle(int x, int G, int z) {
+        Block[] stone = {Blocks.STONE_BRICKS, Blocks.CRACKED_STONE_BRICKS, Blocks.MOSSY_STONE_BRICKS, Blocks.COBBLESTONE};
+        for (int d = -14; d <= 14; d++) for (int[] e : new int[][]{{d, -14}, {d, 14}, {-14, d}, {14, d}}) {
+            int r = ArenaLayout.hash(x + e[0], z + e[1], 41);
+            if (r % 6 == 0) continue; // gaps
+            int tall = 2 + r % 7;
+            for (int y = G; y < G + tall; y++) set(x + e[0], y, z + e[1], st(stone[(r >> (y - G)) % stone.length]));
+        }
+        for (int[] k : new int[][]{{-14, -14}, {14, -14}, {-14, 14}, {14, 14}}) {
+            int tall = 6 + ArenaLayout.hash(x + k[0], z + k[1], 5) % 8;
+            for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) {
+                if (dx * dx + dz * dz > 5) continue;
+                boolean rim = dx * dx + dz * dz >= 3;
+                for (int y = G; y < G + tall; y++) if (rim) set(x + k[0] + dx, y, z + k[1] + dz, st(stone[(dx + dz + y) & 3]));
+            }
+        }
+        // the keep
+        for (int d = -4; d <= 4; d++) for (int[] e : new int[][]{{d, -4}, {d, 4}, {-4, d}, {4, d}}) {
+            int tall = 8 + ArenaLayout.hash(x + e[0], z + e[1], 77) % 4;
+            for (int y = G; y < G + tall; y++) set(x + e[0], y, z + e[1], st(stone[(e[0] + e[1] + y) & 3]));
+        }
+        fill(x, G, z + 4, x, G + 2, z + 4, st(Blocks.AIR)); // doorway
+        fill(x - 1, G, z + 4, x + 1, G + 1, z + 4, st(Blocks.AIR));
+        set(x + 2, G, z + 2, Blocks.LANTERN.defaultBlockState());
+        fill(x - 3, G + 4, z - 3, x + 3, G + 4, z - 3, st(Blocks.OAK_PLANKS)); // a broken upper floor
+    }
+
+    /** A hidden underground bunker: a hatch, a ladder down, and a lit stone room with two chests. */
+    private void bunker(int i) {
+        int[] bk = a.sectorPoint(i, 0.88, 14);
+        int x = bk[0], z = bk[1], F = a.bunkerFloor(i);
+        fill(x - 5, F, z - 5, x + 5, F + 5, z + 5, st(Blocks.STONE_BRICKS));
+        fill(x - 4, F + 1, z - 4, x + 4, F + 4, z + 4, st(Blocks.AIR));
+        fill(x - 4, F, z - 4, x + 4, F, z + 4, st(Blocks.POLISHED_ANDESITE));
+        for (int[] k : new int[][]{{-3, 0}, {3, 0}, {0, -3}})
+            set(x + k[0], F + 4, z + k[1], Blocks.LANTERN.defaultBlockState().setValue(net.minecraft.world.level.block.LanternBlock.HANGING, true));
+        set(x - 4, F + 1, z + 3, st(Blocks.BARREL));
+        set(x + 4, F + 1, z + 3, st(Blocks.CRAFTING_TABLE));
+        // the shaft up to the surface
+        int top = a.height(x, z + 4);
+        for (int y = F + 5; y <= top; y++) {
+            for (int dx = -1; dx <= 1; dx++) for (int dz = 3; dz <= 5; dz++) if (dx != 0 || dz != 4) set(x + dx, y, z + dz, st(Blocks.STONE_BRICKS));
+            set(x, y, z + 4, st(Blocks.AIR));
+        }
+        for (int y = F + 1; y < top; y++) set(x, y, z + 4, ladder(net.minecraft.core.Direction.NORTH));
+        set(x, F + 1, z + 5, st(Blocks.STONE_BRICKS));
+        set(x, top, z + 4, st(Blocks.SPRUCE_TRAPDOOR)); // the hatch
+        set(x + 1, top + 1, z + 4, st(Blocks.MOSSY_COBBLESTONE));
+    }
+
+    /** Hidden pressure-plate traps round the landmarks and along the paths. */
+    private void traps() {
+        for (int[] t : a.domeTrapSpots()) {
+            BlockState here = level.getBlockState(pos.set(t[0], t[1], t[2]));
+            if (here.isAir() || here.canBeReplaced()) set(t[0], t[1], t[2], st(Blocks.STONE_PRESSURE_PLATE));
+        }
     }
 
     private void set(int x, int y, int z, BlockState state) {
