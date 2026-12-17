@@ -60,6 +60,23 @@ public class ArenaBuilder {
         this.total = side * side;
     }
 
+    /** Where the build has got to, for saving: {stage, index}. Stage 99 is the last pass (landmarks). */
+    public int[] progress() {
+        return jobs != null ? new int[]{99, jobIndex} : new int[]{stage, index};
+    }
+
+    /** Carries on from a saved point (a little before it, to be safe: redoing a few columns is harmless). */
+    public void resumeAt(int savedStage, int savedIndex) {
+        if (savedStage == 99) {
+            jobs = a.isDome() ? domeJobs() : null;
+            if (jobs == null) { stage = 2; index = total; return; }
+            jobIndex = Math.max(0, Math.min(savedIndex - 1, jobs.size()));
+        } else {
+            stage = Math.max(0, savedStage);
+            index = Math.max(0, Math.min(total, savedIndex - side * 3));
+        }
+    }
+
     /** Does one tick of work. Returns true when the arena is finished. */
     public boolean tick() {
         if (jobs != null) { // the last pass: landmarks, bridges, bunkers, a few per tick

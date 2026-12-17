@@ -102,6 +102,13 @@ public class HGConfig {
         public int x, z, baseY = 64, radius = 120;
     }
     public java.util.Map<String, ArenaRecord> arenas = new java.util.LinkedHashMap<>();
+
+    /** An arena build that hasn't finished yet, so it can carry on after a restart. */
+    public static class BuildProgress {
+        public String style;
+        public int x, z, baseY, radius, stage, index;
+    }
+    public BuildProgress building = null;
     public String activeArena = "";           // used when voting is off (or only one arena is built)
     public boolean arenaVoting = true;        // with 2+ arenas built, players vote before each match
     public int voteSeconds = 20;
@@ -185,7 +192,7 @@ public class HGConfig {
     // ------------------------------------------------------------ in-game settings (/hg set)
 
     /** Internal fields that /hg set must not touch. */
-    private static final java.util.Set<String> HIDDEN = java.util.Set.of(
+    private static final java.util.Set<String> HIDDEN = java.util.Set.of("building",
             "arenaBuilt", "arenaX", "arenaZ", "arenaBaseY", "arenaBuiltRadius", "arenaStyle",
             "lobbyBuilt", "lobbyX", "lobbyY", "lobbyZ",
             "hasCenter", "centerX", "centerZ");

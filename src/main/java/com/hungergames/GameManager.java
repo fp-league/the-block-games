@@ -560,6 +560,7 @@ public class GameManager {
         }
         lite = config.lowLag;
         buildMillis = config.lowLag ? 8 : 25;
+        tickBuildSaving(server);
         if (builder != null && builder.tick()) builder = null;
         if (capitolBuilder != null && capitolBuilder.tick()) capitolBuilder = null;
         training.tick(server, config.trainingSeconds);
@@ -1008,7 +1009,21 @@ public class GameManager {
             }
         }
         MinecraftServer srv = source.getServer();
+        HGConfig.BuildProgress bp = new HGConfig.BuildProgress();
+        bp.style = style; bp.x = cx; bp.z = cz; bp.baseY = baseY; bp.radius = r;
+        config.building = bp;
+        config.save();
+        startBuilder(srv, lvl, layout);
+        srv.getPlayerList().broadcastSystemMessage(Msg.info("The Gamemakers are building the arena (radius " + r + ", centre "
+                + cx + ", " + cz + "). Expect lag while it builds. If the server restarts, it carries on where it left off."), false);
+        return null;
+    }
+
+    /** Creates the arena builder; when it finishes, the arena is saved and announced. */
+    private void startBuilder(MinecraftServer srv, ServerLevel lvl, ArenaLayout layout) {
+        int cx = layout.cx, cz = layout.cz, baseY = layout.baseY, r = layout.radius;
         builder = new ArenaBuilder(srv, lvl, layout, () -> {
+            config.building = null;
             HGConfig.ArenaRecord rec = new HGConfig.ArenaRecord();
             rec.style = layout.style; rec.x = cx; rec.z = cz; rec.baseY = baseY; rec.radius = r;
             config.arenas.put(layout.style, rec);
@@ -1019,18 +1034,41 @@ public class GameManager {
                 case ArenaLayout.FIRST -> "The Capitol Arena stands ready: an open field, concrete stands, locked gates. Nowhere to hide.";
                 case ArenaLayout.TENTH -> "The bombed Capitol Arena is ready: craters, rubble, and tunnels underneath. Mind the snakes.";
                 case ArenaLayout.CLOCK -> "The clock arena is ready: a saltwater lake, a jungle, and a horror for every hour. Tick, tock.";
+                case ArenaLayout.DOME -> "The Dome is ready: eight lands under glass, and something waiting in every one of them.";
                 default -> "The arena is ready. It looks like paradise. Everything in it wants you dead.";
             };
             srv.getPlayerList().broadcastSystemMessage(Msg.with(Component.literal(ready)
                     .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)), false);
         });
-        srv.getPlayerList().broadcastSystemMessage(Msg.info("The Gamemakers are building the arena (radius " + r
-                + "). Expect some lag for a few seconds."), false);
-        return null;
+    }
+
+    /** Saves how far the build has got every 10 seconds, and picks up an unfinished build after a restart. */
+    private void tickBuildSaving(MinecraftServer srv) {
+        if (builder != null && config.building != null && srv.getTickCount() % 200 == 0) {
+            int[] p = builder.progress();
+            config.building.stage = p[0];
+            config.building.index = p[1];
+            config.save();
+        }
+        if (builder == null && config.building != null && srv.getTickCount() > 100 && phase == Phase.IDLE) {
+            HGConfig.BuildProgress bp = config.building;
+            ArenaLayout layout = new ArenaLayout(bp.x, bp.z, bp.baseY, bp.radius, bp.style);
+            startBuilder(srv, srv.overworld(), layout);
+            builder.resumeAt(bp.stage, bp.index);
+            srv.getPlayerList().broadcastSystemMessage(Msg.info("Carrying on building the " + layout.displayName()
+                    + " arena where it left off (centre " + bp.x + ", " + bp.z + ")..."), false);
+        }
     }
 
     /** Stops using an arena for matches (the terrain stays). Returns false if there's no such arena. */
     public boolean forgetArena(String style) {
+        if (config.building != null && style.equals(config.building.style)) { // also cancels an unfinished build
+            config.building = null;
+            builder = null;
+            config.arenas.remove(style);
+            config.save();
+            return true;
+        }
         if (config.arenas.remove(style) == null) return false;
         if (style.equals(config.activeArena)) config.activeArena = "";
         config.save();
