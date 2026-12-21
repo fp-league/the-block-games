@@ -151,6 +151,9 @@ public class GameManager {
 
     public Phase phase() { return phase; }
     public HGConfig config() { return config; }
+
+    private final CapitolNpcs npcs = new CapitolNpcs(this);
+    public CapitolNpcs npcs() { return npcs; }
     public Sponsors sponsors() { return sponsors; }
     public boolean isRunning() { return phase != Phase.IDLE; }
     public boolean isAlive(UUID id) { return alive.contains(id); }
@@ -564,6 +567,7 @@ public class GameManager {
         if (builder != null && builder.tick()) builder = null;
         if (capitolBuilder != null && capitolBuilder.tick()) capitolBuilder = null;
         training.tick(server, config.trainingSeconds);
+        npcs.tick(server);
         if (!toSpectate.isEmpty()) switchToSpectators(server);
         if (phase == Phase.IDLE) return;
         this.server = server;
@@ -1216,6 +1220,7 @@ public class GameManager {
             config.lobbyY = y;
             config.lobbyZ = z;
             config.save();
+            if (config.npcs) npcs.spawn(srv);
             srv.getPlayerList().broadcastSystemMessage(Msg.with(Component.literal(
                     "Welcome to the Capitol! This is the hub now: players come here between matches.")
                     .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)), false);
@@ -1304,6 +1309,25 @@ public class GameManager {
     void stopFallen() { fallen.stop(level); }
 
     /** Sends a sponsor gift down on a parachute near the tribute. */
+    /** Spends the sender's points and parachutes the gift to the tribute. Returns an error or null. */
+    public String sponsor(ServerPlayer sender, ServerPlayer target, Sponsors.Gift gift) {
+        if (!isRunning()) return "There's no match running.";
+        if (isAlive(sender.getUUID())) return "Tributes can't sponsor. Survive first!";
+        if (!isAlive(target.getUUID())) return target.getScoreboardName() + " isn't a living tribute.";
+        if (gift == null) return "Unknown gift. See /hg gifts.";
+        int cost = giftCost(target.getUUID(), gift.cost()); // tributes who trained well are cheaper to sponsor
+        if (!sponsors.spend(sender.getUUID(), cost)) {
+            return "That costs " + cost + " points; you have " + sponsors.points(sender.getUUID()) + ".";
+        }
+        sendGift(target, gift.stack().get());
+        Msg.sound(target, SoundEvents.PLAYER_LEVELUP, 1f, 1.5f);
+        Msg.title(target, Component.literal("").withStyle(ChatFormatting.LIGHT_PURPLE),
+                Component.literal("A silver parachute is drifting down to you: " + gift.description()).withStyle(ChatFormatting.LIGHT_PURPLE), 5, 50, 10);
+        target.sendSystemMessage(Msg.with(Component.literal("A sponsor sent you a gift: " + gift.description()
+                + "! Look up, and grab it before anyone else does.").withStyle(ChatFormatting.LIGHT_PURPLE)));
+        return null;
+    }
+
     public void sendGift(ServerPlayer target, ItemStack gift) {
         parachutes.drop(level, target, target.getScoreboardName(), gift, rnd);
     }
@@ -1394,7 +1418,7 @@ public class GameManager {
         return true;
     }
 
-    private void lobbyAction(ServerPlayer p, String action) {
+    void lobbyAction(ServerPlayer p, String action) {
         if (action.startsWith("kit:")) {
             String kit = action.substring(4);
             if (isRunning() && isAlive(p.getUUID())) { p.sendSystemMessage(Msg.bad("Too late, the games have begun.")); return; }

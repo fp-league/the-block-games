@@ -201,6 +201,18 @@ The tank is rebuilt automatically when the match ends.
 | `/hg arena cornucopia` | ops | Rebuild just the cornucopia (swaps an old horn for the pavilion) |
 | `/event <name>` | ops | Set off an event now: volcano, butterflies, squirrels, feast, refill, border, deathmatch, glitch, endgrace, fallen |
 
+## People of the Capitol
+
+The Capitol hub fills with NPCs that vanilla players can see without any mods. They're mannequins with player skins:
+
+- **Peacekeepers** in white armour stand guard at the mansion, the Training Center, along the parade avenue, round the City Circle and at the city gates. They follow you with their eyes.
+- **Cheering crowds** line the parade avenue waving banners, bobbing and setting off fireworks when someone walks past.
+- **Citizens** in loud Capitol fashion stroll round the City Circle, up and down the avenue and along the ring boulevard.
+- **The Escort, the Mentor and the Stylist** talk when you right-click them. The Stylist dresses you in a random Capitol outfit.
+- **Shops:** the **Outfitter** picks your kit, **Capitol Treats** hands out free snacks and fireworks, and the **Sponsor Office** lets spectators send gifts during a match.
+
+They move in by themselves when the Capitol is built, or on the first start after updating. Commands for operators: `/hg npcs` (place them again) and `/hg npcs remove`. Settings: `/hg set crowd 48`, `/hg set walkers 18` (low-lag mode halves both).
+
 ## Hazards in every arena
 
 Mutts are hostile mobs, so they can't exist on Peaceful. If your world is on Peaceful, the mod switches it to

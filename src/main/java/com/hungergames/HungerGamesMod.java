@@ -7,6 +7,8 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +31,8 @@ public class HungerGamesMod implements ModInitializer {
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> game.onJoin(handler.player));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> game.onDisconnect(handler.player));
         UseBlockCallback.EVENT.register((player, world, hand, hit) -> game.onUseBlock(player, hand, hit));
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> game.npcs().onUse(player, entity, hand));
+        ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> game.npcs().onEntityLoad(entity));
         PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, blockEntity) -> game.allowBreak(player, pos));
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> game.shutdown());
 

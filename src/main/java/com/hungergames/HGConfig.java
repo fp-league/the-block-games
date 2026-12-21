@@ -75,6 +75,11 @@ public class HGConfig {
     public boolean arenaHazards = true;
     /** Low-lag mode for small or free servers: slower, gentler building and fewer mutts at once. */
     public boolean lowLag = false;
+    // Capitol NPCs (peacekeepers, crowds, citizens, talkers and shops)
+    public boolean npcs = true;
+    public int npcCrowd = 48;               // cheering people along the parade avenue
+    public int npcWalkers = 18;             // citizens strolling the streets
+    public int npcGen = 0;                  // which set of NPCs is current (internal)
     public int muttFirstAtSeconds = 120;     // 0 = no mutts
     public int muttIntervalSeconds = 130;    // alternates butterflies / squirrels
     public int muttLifetimeSeconds = 45;
@@ -192,7 +197,7 @@ public class HGConfig {
     // ------------------------------------------------------------ in-game settings (/hg set)
 
     /** Internal fields that /hg set must not touch. */
-    private static final java.util.Set<String> HIDDEN = java.util.Set.of("building",
+    private static final java.util.Set<String> HIDDEN = java.util.Set.of("building", "npcGen",
             "arenaBuilt", "arenaX", "arenaZ", "arenaBaseY", "arenaBuiltRadius", "arenaStyle",
             "lobbyBuilt", "lobbyX", "lobbyY", "lobbyZ",
             "hasCenter", "centerX", "centerZ");
@@ -213,7 +218,9 @@ public class HGConfig {
             java.util.Map.entry("lift", "lifts"),
             java.util.Map.entry("lite", "lowLag"),
             java.util.Map.entry("lowlag", "lowLag"),
-            java.util.Map.entry("lag", "lowLag"));
+            java.util.Map.entry("lag", "lowLag"),
+            java.util.Map.entry("crowd", "npcCrowd"),
+            java.util.Map.entry("walkers", "npcWalkers"));
 
     /** Every setting /hg set can change, in file order. */
     public static java.util.List<String> settingNames() {

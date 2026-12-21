@@ -223,6 +223,17 @@ public final class HGCommands {
                                                             IntegerArgumentType.getInteger(ctx, "width"), IntegerArgumentType.getInteger(ctx, "height"));
                                                     return err == null ? ok(ctx, "Picture hung! (Break the frames in creative to take it down.)") : fail(ctx, err);
                                                 })))))
+                .then(Commands.literal("npcs")
+                        .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                        .executes(ctx -> {
+                            if (!game.config().lobbyBuilt) return fail(ctx, "Build the Capitol first (/hg lobby build).");
+                            int n = game.npcs().spawn(ctx.getSource().getServer());
+                            return ok(ctx, "Placed " + n + " Capitol NPCs: peacekeepers, crowds, citizens, talkers and shops.");
+                        })
+                        .then(Commands.literal("remove").executes(ctx -> {
+                            game.npcs().remove(ctx.getSource().getServer());
+                            return ok(ctx, "All Capitol NPCs removed. /hg npcs brings them back.");
+                        })))
                 .then(Commands.literal("watch").executes(ctx -> {
                     ServerPlayer p = ctx.getSource().getPlayerOrException();
                     String err = game.watch(p);
@@ -352,21 +363,8 @@ public final class HGCommands {
         ServerPlayer target = EntityArgument.getPlayer(ctx, "tribute");
         Sponsors.Gift gift = Sponsors.gift(StringArgumentType.getString(ctx, "gift"));
 
-        if (!game.isRunning()) return fail(ctx, "There's no match running.");
-        if (game.isAlive(sender.getUUID())) return fail(ctx, "Tributes can't sponsor. Survive first!");
-        if (!game.isAlive(target.getUUID())) return fail(ctx, target.getScoreboardName() + " isn't a living tribute.");
-        if (gift == null) return fail(ctx, "Unknown gift. See /hg gifts.");
-        int cost = game.giftCost(target.getUUID(), gift.cost()); // tributes who trained well are cheaper to sponsor
-        if (!game.sponsors().spend(sender.getUUID(), cost)) {
-            return fail(ctx, "That costs " + cost + " points; you have " + game.sponsors().points(sender.getUUID()) + ".");
-        }
-
-        game.sendGift(target, gift.stack().get());
-        Msg.sound(target, SoundEvents.PLAYER_LEVELUP, 1f, 1.5f);
-        Msg.title(target, Component.literal("").withStyle(ChatFormatting.LIGHT_PURPLE),
-                Component.literal("A silver parachute is drifting down to you: " + gift.description()).withStyle(ChatFormatting.LIGHT_PURPLE), 5, 50, 10);
-        target.sendSystemMessage(Msg.with(Component.literal("A sponsor sent you a gift: " + gift.description()
-                + "! Look up, and grab it before anyone else does.").withStyle(ChatFormatting.LIGHT_PURPLE)));
+        String err = game.sponsor(sender, target, gift);
+        if (err != null) return fail(ctx, err);
         return ok(ctx, "Sent " + gift.description() + " to " + target.getScoreboardName() + ". "
                 + game.sponsors().points(sender.getUUID()) + " points left.");
     }
