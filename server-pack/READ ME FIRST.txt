@@ -1,0 +1,35 @@
+THE BLOCK GAMES - YOUR OWN SERVER
+=================================
+
+1. Install Java 21 from https://adoptium.net (choose "Temurin 21", Windows).
+
+2. Fabric, Fabric API and The Block Games are already in this folder. Nothing else to download!
+
+3. (Already done.)
+
+4. Double-click start.bat. The first time, it stops and makes a file called eula.txt.
+   Read the Minecraft EULA at https://aka.ms/MinecraftEULA, then open eula.txt,
+   change eula=false to eula=true if you agree, save it, and run start.bat again.
+
+5. Make yourself an operator: in the server window, type   op YourMinecraftName
+
+6. Let your mates join with playit.gg (no router changes needed):
+   - Make a free account at https://playit.gg and download the playit program.
+   - Run it and link it to your account (it gives you a link to open).
+   - On the playit.gg website: Tunnels -> Add tunnel -> type "Minecraft Java" -> Add.
+   - It gives you an address like something.joinmc.link. That's what your mates type
+     into Multiplayer -> Add Server. Keep the playit program open while you play.
+   - You join yourself with:  localhost
+
+7. Set up the event (in game, as an operator):
+   /hg set lite false
+   /hg lobby build confirm        (stand on flat land - builds the Capitol)
+   /hg eventpreset
+   /hg arena build dome confirm   (stand well away from the Capitol - this takes a long time)
+
+TIPS
+- Memory: open start.bat in Notepad and change "set RAM=6G". Use about half your PC's memory at most.
+- Keep the server PC plugged into the router with a cable if you can, and don't play heavy games on it
+  during the event.
+- To stop the server safely, type   stop   in the server window, then close it.
+- Back up the "world" folder before the event day (just copy it somewhere).

@@ -47,6 +47,24 @@ jobs:
           name: theblockgames-jar
           path: build/libs/*.jar
 
+      - name: Make the ready-to-run server zip
+        run: |
+          set -e
+          PACK="The Block Games Server"
+          mkdir -p "pack/$PACK/mods"
+          cp server-pack/* "pack/$PACK/"
+          cp build/libs/theblockgames-*.jar "pack/$PACK/mods/"
+          LOADER=$(curl -fsSL https://meta.fabricmc.net/v2/versions/loader | jq -r '[.[] | select(.stable)][0].version')
+          INSTALLER=$(curl -fsSL https://meta.fabricmc.net/v2/versions/installer | jq -r '[.[] | select(.stable)][0].version')
+          curl -fsSL -o "pack/$PACK/fabric-server-mc.1.21.11-loader.$LOADER-launcher.$INSTALLER.jar" \
+            "https://meta.fabricmc.net/v2/versions/loader/1.21.11/$LOADER/$INSTALLER/server/jar"
+          API_URL=$(curl -fsSL -G https://api.modrinth.com/v2/project/fabric-api/version \
+            --data-urlencode 'game_versions=["1.21.11"]' --data-urlencode 'loaders=["fabric"]' \
+            | jq -r '.[0].files[] | select(.primary) | .url' | head -1)
+          curl -fsSL -o "pack/$PACK/mods/$(basename "$API_URL")" "$API_URL"
+          ls -la "pack/$PACK" "pack/$PACK/mods"
+          (cd pack && zip -qr ../The-Block-Games-Server.zip "$PACK")
+
       - name: Publish a release with the jar
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
@@ -55,8 +73,11 @@ jobs:
           name: The Block Games (build ${{ github.run_number }})
           body: |
             Built automatically from the latest code.
-            Download the .jar below and put it in your mods folder with Fabric API (Minecraft 1.21.11).
-          files: build/libs/*.jar
+            **Running your own server?** Download The-Block-Games-Server.zip: Fabric, Fabric API and the mod are all inside. Unzip it and read READ ME FIRST.txt.
+            **Just the mod?** Download the .jar and put it in your mods folder with Fabric API (Minecraft 1.21.11).
+          files: |
+            build/libs/*.jar
+            The-Block-Games-Server.zip
           make_latest: true
 
       - name: Check CurseForge setup
