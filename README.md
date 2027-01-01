@@ -208,6 +208,7 @@ The Capitol hub fills with NPCs that vanilla players can see without any mods. T
 - **Peacekeepers** in white armour stand guard at the mansion, the Training Center, along the parade avenue, round the City Circle and at the city gates. They follow you with their eyes.
 - **Cheering crowds** line the parade avenue waving banners, bobbing and setting off fireworks when someone walks past.
 - **Citizens** in loud Capitol fashion stroll round the City Circle, up and down the avenue and along the ring boulevard.
+- **The President** stands on the mansion porch, watches the plaza, gives a speech every few minutes and talks when clicked. Rename him with `/hg president name <name>`, and speak through him with `/hg president say <speech>`.
 - **The Escort, the Mentor and the Stylist** talk when you right-click them. The Stylist dresses you in a random Capitol outfit.
 - **Shops:** the **Outfitter** picks your kit, **Capitol Treats** hands out free snacks and fireworks, and the **Sponsor Office** lets spectators send gifts during a match.
 

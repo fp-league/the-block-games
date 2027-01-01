@@ -80,6 +80,8 @@ public class HGConfig {
     public int npcCrowd = 48;               // cheering people along the parade avenue
     public int npcWalkers = 18;             // citizens strolling the streets
     public int npcGen = 0;                  // which set of NPCs is current (internal)
+    public int npcLayout = 0;               // which version of the NPC line-up was placed (internal)
+    public String presidentName = "President"; // change with /hg president name <name>
     public int muttFirstAtSeconds = 120;     // 0 = no mutts
     public int muttIntervalSeconds = 130;    // alternates butterflies / squirrels
     public int muttLifetimeSeconds = 45;
@@ -197,7 +199,7 @@ public class HGConfig {
     // ------------------------------------------------------------ in-game settings (/hg set)
 
     /** Internal fields that /hg set must not touch. */
-    private static final java.util.Set<String> HIDDEN = java.util.Set.of("building", "npcGen",
+    private static final java.util.Set<String> HIDDEN = java.util.Set.of("building", "npcGen", "npcLayout",
             "arenaBuilt", "arenaX", "arenaZ", "arenaBaseY", "arenaBuiltRadius", "arenaStyle",
             "lobbyBuilt", "lobbyX", "lobbyY", "lobbyZ",
             "hasCenter", "centerX", "centerZ");

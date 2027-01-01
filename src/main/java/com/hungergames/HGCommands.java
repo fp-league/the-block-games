@@ -234,6 +234,20 @@ public final class HGCommands {
                             game.npcs().remove(ctx.getSource().getServer());
                             return ok(ctx, "All Capitol NPCs removed. /hg npcs brings them back.");
                         })))
+                .then(Commands.literal("president")
+                        .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                        .then(Commands.literal("name").then(Commands.argument("name", StringArgumentType.greedyString()).executes(ctx -> {
+                            String name = StringArgumentType.getString(ctx, "name").trim();
+                            if (name.isEmpty() || name.length() > 32) return fail(ctx, "Pick a name of 1 to 32 letters.");
+                            game.config().presidentName = name;
+                            game.config().save();
+                            if (game.config().lobbyBuilt && game.config().npcs) game.npcs().spawn(ctx.getSource().getServer());
+                            return ok(ctx, "The President is now called " + name + ".");
+                        })))
+                        .then(Commands.literal("say").then(Commands.argument("speech", StringArgumentType.greedyString()).executes(ctx -> {
+                            int n = game.npcs().speech(ctx.getSource().getServer(), StringArgumentType.getString(ctx, "speech"));
+                            return ok(ctx, "The President addressed " + n + " player" + (n == 1 ? "" : "s") + " in the Capitol.");
+                        }))))
                 .then(Commands.literal("watch").executes(ctx -> {
                     ServerPlayer p = ctx.getSource().getPlayerOrException();
                     String err = game.watch(p);

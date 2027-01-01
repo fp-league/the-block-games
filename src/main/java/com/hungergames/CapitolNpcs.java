@@ -56,7 +56,8 @@ public final class CapitolNpcs {
     private static final int MAX_PER_ROLE = 128;
 
     // talkers and shopkeepers stand on the City Circle, radius 21, at these angles (0 = east, 90 = south)
-    private static final String[] TALKERS = {"escort", "mentor", "stylist"};
+    private static final String[] TALKERS = {"escort", "mentor", "stylist", "president"};
+    static final int LAYOUT = 2; // bump when the set of NPCs changes, so servers respawn them once
     private static final int[] TALKER_ANGLES = {110, 345, 0};
     private static final String[] SHOPS = {"kits", "treats", "sponsor"};
     private static final int[] SHOP_ANGLES = {40, 150, 195};
@@ -100,6 +101,14 @@ public final class CapitolNpcs {
                     "Find water and high ground. The border pushes everyone together in the end.",
                     "Sponsors love a show. Make them like you and the parachutes will come.",
                     "Trust nobody. Well, maybe your district partner. Maybe."},
+            "president", new String[]{
+                    "Welcome to my Capitol. Do enjoy the fountains.",
+                    "The Games remind us all of who keeps the peace. And who does not.",
+                    "Every tribute is a story. I simply decide how it ends.",
+                    "Hope is a wonderful thing, tribute. In small amounts.",
+                    "I do so enjoy a good finale. Don't disappoint me.",
+                    "The Peacekeepers tell me you've been behaving. Keep it that way.",
+                    "Smile for the cameras. The whole Capitol is watching."},
             "stylist", new String[]{
                     "Hold still, darling, let me look at you... yes. YES.",
                     "There! A whole new look. The crowds will scream.",
@@ -209,11 +218,13 @@ public final class CapitolNpcs {
 
     private static List<Spot> standSpots() {
         List<Spot> out = new ArrayList<>();
-        for (int k = 0; k < TALKERS.length; k++) {
+        for (int k = 0; k < TALKER_ANGLES.length; k++) {
             double a = Math.toRadians(TALKER_ANGLES[k]);
             double x = Math.cos(a) * 21, z = Math.sin(a) * 21;
             out.add(new Spot(Role.TALKER, k, x, z, yawFacing(-x, -z), TALKERS[k]));
         }
+        // the President, on the mansion porch in front of the doors, looking down over the plaza
+        out.add(new Spot(Role.TALKER, 3, 0, -42, 0, "president"));
         for (int k = 0; k < SHOPS.length; k++) {
             double a = Math.toRadians(SHOP_ANGLES[k]);
             double x = Math.cos(a) * 21, z = Math.sin(a) * 21;
@@ -230,6 +241,7 @@ public final class CapitolNpcs {
         removeLoaded(level);
         c.npcGen++;
         c.npcs = true;
+        c.npcLayout = LAYOUT;
         c.save();
         int gen = c.npcGen;
         walkerProgress.clear();
@@ -279,7 +291,7 @@ public final class CapitolNpcs {
     private boolean summon(MinecraftServer server, ServerLevel level, int gen, Spot s) {
         HGConfig c = game.config();
         double x = c.lobbyX + s.x() + 0.5, z = c.lobbyZ + s.z() + 0.5;
-        int y = c.lobbyY + 1;
+        int y = c.lobbyY + 1 + ("president".equals(s.kind()) ? 1 : 0); // the porch is one block up
         BlockPos feet = BlockPos.containing(x, y, z);
         level.getChunk(feet.getX() >> 4, feet.getZ() >> 4); // make sure the chunk is loaded
         if (s.role() == Role.CROWD) {
@@ -330,6 +342,13 @@ public final class CapitolNpcs {
                 b.append("}");
             }
             case TALKER -> {
+                if (s.kind().equals("president")) {
+                    b.append(",CustomName:{text:\"").append(snbt(game.config().presidentName)).append("\",color:\"gold\",bold:true}")
+                            .append(",description:{text:\"Click to talk\",color:\"yellow\"}");
+                    b.append(",equipment:{").append(armour(0x111111, 0x1A1A1A, 0x1A1A1A, 0x0A0A0A, false))
+                            .append(",mainhand:{id:\"minecraft:writable_book\",count:1},offhand:{id:\"minecraft:golden_sword\",count:1}}");
+                    break;
+                }
                 String title = switch (s.kind()) {
                     case "escort" -> "Escort";
                     case "mentor" -> "Mentor";
@@ -366,6 +385,10 @@ public final class CapitolNpcs {
             }
         }
         return b.toString();
+    }
+
+    private static String snbt(String text) {
+        return text.replace("\\", "").replace("\"", "'");
     }
 
     private static String armour(int head, int chest, int legs, int feet, boolean withHead) {
@@ -427,7 +450,7 @@ public final class CapitolNpcs {
         HGConfig c = game.config();
         if (!c.lobbyBuilt) return;
         // the first time this version runs on a server with a Capitol, people move in by themselves
-        if (c.npcGen == 0 && c.npcs && server.getTickCount() == 200) {
+        if (c.npcs && c.npcLayout < LAYOUT && server.getTickCount() == 200) {
             int n = spawn(server);
             HungerGamesMod.LOGGER.info("Placed {} Capitol NPCs.", n);
             return;
@@ -456,6 +479,12 @@ public final class CapitolNpcs {
         long t = server.getTickCount();
         List<ServerPlayer> players = level.players();
         if (players.isEmpty()) return;
+
+        // every five minutes the President addresses everyone near the plaza
+        if (t % 6000 == 3000) {
+            String[] lines = TALK.get("president");
+            speech(server, lines[rnd.nextInt(lines.length)]);
+        }
 
         // guards, talkers and shopkeepers turn their heads to watch people walk past
         if (t % 4 == 0) {
@@ -495,6 +524,24 @@ public final class CapitolNpcs {
                 }
             }
         }
+    }
+
+    /** The President speaks to everyone in the Capitol's centre (used by /hg president say too). */
+    public int speech(MinecraftServer server, String text) {
+        HGConfig c = game.config();
+        ServerLevel level = server.overworld();
+        Entity pres = level.getEntity(id(c.npcGen, Role.TALKER, 3));
+        if (pres instanceof LivingEntity le) le.swing(InteractionHand.OFF_HAND, true);
+        int heard = 0;
+        for (ServerPlayer p : level.players()) {
+            double dx = p.getX() - (c.lobbyX + 0.5), dz = p.getZ() - (c.lobbyZ - 42 + 0.5);
+            if (dx * dx + dz * dz > 90 * 90) continue;
+            p.sendSystemMessage(Component.literal("[" + c.presidentName + "] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                    .append(Component.literal(text).withStyle(ChatFormatting.YELLOW, ChatFormatting.ITALIC)));
+            Msg.sound(p, SoundEvents.NOTE_BLOCK_BELL.value(), 0.7f, 0.8f);
+            heard++;
+        }
+        return heard;
     }
 
     private static void turn(Entity e, float yaw) {
@@ -556,7 +603,8 @@ public final class CapitolNpcs {
     private void talk(ServerPlayer p, String who) {
         String[] lines = TALK.get(who);
         int step = talkStep.merge(p.getUUID(), 1, Integer::sum) - 1;
-        String name = who.substring(0, 1).toUpperCase(Locale.ROOT) + who.substring(1);
+        String name = who.equals("president") ? game.config().presidentName
+                : who.substring(0, 1).toUpperCase(Locale.ROOT) + who.substring(1);
         if (who.equals("stylist")) {
             say(p, name, ChatFormatting.GOLD, lines[rnd.nextInt(lines.length)]);
             dressUp(p);
