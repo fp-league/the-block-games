@@ -49,7 +49,7 @@ import java.util.function.IntConsumer;
  * its role, and its number within that role.
  */
 public final class CapitolNpcs {
-    enum Role { PEACEKEEPER, CROWD, WALKER, TALKER, SHOP }
+    enum Role { PEACEKEEPER, CROWD, WALKER, TALKER, SHOP, PREP }
 
     private static final long MAGIC_HI = 0x7462676EL;   // "tbgn"
     private static final long MAGIC_LO = 0x6E7063L;     // "npc"
@@ -162,6 +162,10 @@ public final class CapitolNpcs {
     // ------------------------------------------------------------------ spawning
 
     private record Spot(Role role, int index, double x, double z, float yaw, String kind) {}
+
+    static float yawTowards(double dx, double dz) {
+        return yawFacing(dx, dz);
+    }
 
     private static float yawFacing(double dx, double dz) {
         return (float) Math.toDegrees(Math.atan2(-dx, dz));
@@ -284,6 +288,10 @@ public final class CapitolNpcs {
     /** Called whenever an entity loads: stale NPCs from an older set are cleared. */
     public void onEntityLoad(Entity e) {
         if (!isNpc(e)) return;
+        if (roleOf(e) == Role.PREP) { // launch-room stylists only live while tributes are in their rooms
+            if (!game.launchRoomsActive()) toDiscard.add(e);
+            return;
+        }
         HGConfig c = game.config();
         if (!c.npcs || genOf(e) != c.npcGen) toDiscard.add(e);
     }
@@ -308,6 +316,28 @@ public final class CapitolNpcs {
             return false;
         }
         return true;
+    }
+
+    /** A stylist waiting in a tribute's launch room under the arena. */
+    public void prepStylist(MinecraftServer server, ServerLevel level, double x, double y, double z, float yaw, int index) {
+        UUID id = id(game.config().npcGen, Role.PREP, index);
+        Entity old = level.getEntity(id);
+        if (old != null) old.discard();
+        Spot s = new Spot(Role.PREP, index, 0, 0, yaw, "stylist");
+        String cmd = String.format(Locale.ROOT, "summon minecraft:mannequin %.2f %.2f %.2f {UUID:%s,Invulnerable:1b,Silent:1b,NoGravity:1b,immovable:1b,Rotation:[%.1ff,0f],profile:{texture:\"entity/player/%s\"}%s}",
+                x, y, z, uuidArray(id), yaw, skin(s), extras(s));
+        try {
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withLevel(level).withSuppressedOutput(), cmd);
+        } catch (Exception ex) {
+            HungerGamesMod.LOGGER.warn("Couldn't place a launch-room stylist: {}", ex.toString());
+        }
+    }
+
+    /** Removes every launch-room stylist. */
+    public void clearPrep(ServerLevel level) {
+        List<Entity> ours = new ArrayList<>();
+        for (Entity e : level.getAllEntities()) if (isNpc(e) && roleOf(e) == Role.PREP) ours.add(e);
+        for (Entity e : ours) e.discard();
     }
 
     private static boolean clear(ServerLevel level, BlockPos pos) {
@@ -340,6 +370,12 @@ public final class CapitolNpcs {
                     if (!flower.isEmpty()) b.append(",mainhand:{id:\"minecraft:").append(flower).append("\",count:1}");
                 }
                 b.append("}");
+            }
+            case PREP -> {
+                b.append(",CustomName:{text:\"Stylist\",color:\"gold\",bold:true},hide_description:1b");
+                int c1 = FASHION[Math.floorMod(seed, FASHION.length)];
+                b.append(",equipment:{").append(armour(c1, 0x111111, 0x111111, c1, true))
+                        .append(",mainhand:{id:\"minecraft:shears\",count:1}}");
             }
             case TALKER -> {
                 if (s.kind().equals("president")) {
@@ -583,6 +619,7 @@ public final class CapitolNpcs {
                 if (entity instanceof LivingEntity le) le.swing(InteractionHand.MAIN_HAND, true);
             }
             case TALKER -> talk(p, index < TALKERS.length ? TALKERS[index] : "escort");
+            case PREP -> say(p, "Stylist", ChatFormatting.GOLD, "Don't fidget, darling. You look perfect.");
             case SHOP -> {
                 String kind = index < SHOPS.length ? SHOPS[index] : "kits";
                 switch (kind) {

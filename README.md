@@ -201,6 +201,12 @@ The tank is rebuilt automatically when the match ends.
 | `/hg arena cornucopia` | ops | Rebuild just the cornucopia (swaps an old horn for the pavilion) |
 | `/event <name>` | ops | Set off an event now: volcano, butterflies, squirrels, feast, refill, border, deathmatch, glitch, endgrace, fallen |
 
+## The Launch Room
+
+Before the lifts rise, every tribute waits in their own underground launch room beside the bottom of their tube. It has white walls, a mirror, a wardrobe, a bench, a red carpet to the tube, a sign with their name and district, and a stylist. The stylist hands them the arena jacket: the same for everyone, or in their district's colour in a Quarter Quell, and with no armour value. A countdown shows on screen. Tributes can step into the tube whenever they're ready, and when time's up the glass slides shut and the lift rises. The rooms vanish once everyone is in the arena.
+
+Settings: `/hg set rooms true/false` and `/hg set roomtime 30` (seconds). The rooms need lifts on (`/hg set lift true`).
+
 ## People of the Capitol
 
 The Capitol hub fills with NPCs that vanilla players can see without any mods. They're mannequins with player skins:

@@ -80,6 +80,8 @@ public class HGConfig {
     public int npcCrowd = 48;               // cheering people along the parade avenue
     public int npcWalkers = 18;             // citizens strolling the streets
     public int npcGen = 0;                  // which set of NPCs is current (internal)
+    public boolean launchRooms = true;      // tributes start in an underground launch room before their lift
+    public int launchRoomSeconds = 30;      // how long they get in the launch room
     public int npcLayout = 0;               // which version of the NPC line-up was placed (internal)
     public String presidentName = "President"; // change with /hg president name <name>
     public int muttFirstAtSeconds = 120;     // 0 = no mutts
@@ -222,6 +224,8 @@ public class HGConfig {
             java.util.Map.entry("lowlag", "lowLag"),
             java.util.Map.entry("lag", "lowLag"),
             java.util.Map.entry("crowd", "npcCrowd"),
+            java.util.Map.entry("rooms", "launchRooms"),
+            java.util.Map.entry("roomtime", "launchRoomSeconds"),
             java.util.Map.entry("walkers", "npcWalkers"));
 
     /** Every setting /hg set can change, in file order. */

@@ -125,6 +125,8 @@ public class GameManager {
     private static final class Ride {
         final UUID id; final int x, z, groundY, bottomY; final float yaw;
         final List<BlockPos> shaft = new ArrayList<>(); // blocks put back as soon as the ride is over
+        final List<BlockPos> doorway = new ArrayList<>(); // the way from the launch room into the tube, sealed at launch
+        boolean room;                                      // this tribute starts in an underground launch room
         Ride(UUID id, int x, int z, int groundY, int bottomY, float yaw) {
             this.id = id; this.x = x; this.z = z; this.groundY = groundY; this.bottomY = bottomY; this.yaw = yaw;
         }
@@ -412,6 +414,9 @@ public class GameManager {
 
         // Tributes onto pedestals
         startedWith = tributes.size();
+        // launch rooms need a little space between neighbouring tubes
+        boolean rooms = config.lifts && config.launchRooms
+                && 2 * Math.PI * pedestalRadius / Math.max(1, tributes.size()) >= 5.5;
         for (int i = 0; i < tributes.size(); i++) {
             ServerPlayer p = tributes.get(i);
             double angle = (Math.PI * 2 * i) / tributes.size();
@@ -425,6 +430,7 @@ public class GameManager {
             prepare(p, GameType.SURVIVAL);
             if (config.lifts && ground.getY() - LIFT_DEPTH > level.getMinY() + 2) {
                 Ride ride = buildLift(p, ground, yaw); // starts underground and rides up
+                if (rooms) buildLaunchRoom(ride, p, i);
                 rides.add(ride);
             } else {
                 teleport(p, x, y, z, yaw, 0f);
@@ -437,6 +443,7 @@ public class GameManager {
             names.put(id, p.getScoreboardName());
             kills.put(id, 0);
             Kits.give(p, kitChoice.get(id));
+            if (rooms && config.lifts) giveJacket(p, i);
             stats.played(id, p.getScoreboardName());
             training.scoreOrAssign(id);
         }
@@ -483,6 +490,7 @@ public class GameManager {
         frozenAt.clear();
         traps.clear();
         rides.clear();
+        roomKeep.clear();
         liftTicks = 0;
         changedBlocks.clear();
         chests.clear();
@@ -1556,8 +1564,15 @@ public class GameManager {
     /** Moves everyone up their tube a little each tick; when they arrive, the tube opens and the countdown starts. */
     private void tickLifts() {
         liftTicks++;
+        boolean anyRoom = false;
+        for (Ride r : rides) anyRoom |= r.room;
+        int prep = anyRoom ? Math.max(5, config.launchRoomSeconds) * 20 : 0;
+        if (liftTicks <= prep) { // everyone is getting ready in their launch room
+            tickLaunchRooms(prep);
+            return;
+        }
         int wait = 30, rise = Math.max(40, config.liftSeconds * 20);
-        double progress = Math.max(0, Math.min(1, (liftTicks - wait) / (double) rise));
+        double progress = Math.max(0, Math.min(1, (liftTicks - prep - wait) / (double) rise));
         for (Ride ride : rides) {
             ServerPlayer p = server.getPlayerList().getPlayer(ride.id);
             double y = ride.bottomY + (ride.groundY + 1 - ride.bottomY) * progress;
@@ -1572,8 +1587,8 @@ public class GameManager {
                 p.teleportTo(level, ride.x + 0.5, y, ride.z + 0.5, Set.of(Relative.X_ROT, Relative.Y_ROT), 0f, 0f, true);
                 p.setDeltaMovement(Vec3.ZERO);
                 p.resetFallDistance();
-                if (liftTicks == wait) Msg.sound(p, SoundEvents.PISTON_EXTEND, 1f, 0.6f);
-                if (liftTicks > wait && liftTicks % 10 == 0) level.sendParticles(ParticleTypes.END_ROD, ride.x + 0.5, y - 0.2, ride.z + 0.5, 4, 0.3, 0.1, 0.3, 0.01);
+                if (liftTicks == prep + wait) Msg.sound(p, SoundEvents.PISTON_EXTEND, 1f, 0.6f);
+                if (liftTicks > prep + wait && liftTicks % 10 == 0) level.sendParticles(ParticleTypes.END_ROD, ride.x + 0.5, y - 0.2, ride.z + 0.5, 4, 0.3, 0.1, 0.3, 0.01);
             }
         }
         if (progress < 1) return;
@@ -1596,7 +1611,185 @@ public class GameManager {
         }
         soundAll(SoundEvents.BEACON_ACTIVATE, 1f, 1.2f);
         rides.clear();
+        roomKeep.clear();
         liftTicks = 0;
+    }
+
+    // ------------------------------------------------------------ launch rooms
+
+    /** True while tributes are waiting in their launch rooms or riding up (stylist NPCs may exist). */
+    public boolean launchRoomsActive() { return phase == Phase.COUNTDOWN && !rides.isEmpty(); }
+
+    private final Set<BlockPos> roomKeep = new HashSet<>(); // launch-room air and tubes other rooms mustn't wall over
+
+    private static Direction dir(int dx, int dz) {
+        if (dx > 0) return Direction.EAST;
+        if (dx < 0) return Direction.WEST;
+        return dz > 0 ? Direction.SOUTH : Direction.NORTH;
+    }
+
+    private void roomBlock(Ride ride, BlockPos pos, BlockState state, boolean force) {
+        BlockPos key = pos.immutable();
+        if (!force && roomKeep.contains(key)) return;
+        place(key, state);
+        ride.shaft.add(key);
+    }
+
+    /**
+     * Builds the tribute's launch room beside the bottom of their tube, on the side away from the Cornucopia:
+     * white walls, a lit ceiling, a mirror, a wardrobe, a bench, a red carpet to the tube, a name sign and a
+     * stylist. Everything goes back when the lifts arrive, like the tube itself.
+     */
+    private void buildLaunchRoom(Ride ride, ServerPlayer p, int index) {
+        for (BlockPos at : ride.shaft) roomKeep.add(at);
+        double ox = ride.x + 0.5 - centerX, oz = ride.z + 0.5 - centerZ;
+        final int dx = Math.abs(ox) >= Math.abs(oz) ? (ox >= 0 ? 1 : -1) : 0;
+        final int dz = dx != 0 ? 0 : (oz >= 0 ? 1 : -1);
+        final int px = -dz, pz = dx;     // across the room
+        int y0 = ride.bottomY;           // the room's floor level matches the lift platform
+        final int cx = ride.x + dx * 5, cz = ride.z + dz * 5;
+        java.util.function.BiFunction<Integer, Integer, int[]> at = (u, v) -> new int[]{cx + dx * u + px * v, cz + dz * u + pz * v};
+
+        // the shell first, then the inside
+        for (int u = -3; u <= 4; u++) {
+            for (int v = -3; v <= 3; v++) {
+                for (int y = y0 - 1; y <= y0 + 4; y++) {
+                    int[] xz = at.apply(u, v);
+                    BlockPos pos = new BlockPos(xz[0], y, xz[1]);
+                    boolean inside = Math.abs(u) <= 2 && Math.abs(v) <= 2 && y >= y0 && y <= y0 + 3;
+                    if (inside) continue;
+                    BlockState st;
+                    if (u == 4) {
+                        if (Math.abs(v) > 1 || y < y0 + 1 || y > y0 + 2) continue;
+                        st = Blocks.BLACK_CONCRETE.defaultBlockState();      // the dark behind the mirror
+                    } else if (y == y0 - 1) st = Blocks.POLISHED_DIORITE.defaultBlockState();
+                    else if (y == y0 + 4) st = Math.abs(u) == 1 && Math.abs(v) == 1 && u < 3
+                            ? Blocks.SEA_LANTERN.defaultBlockState() : Blocks.SMOOTH_QUARTZ.defaultBlockState();
+                    else if (u == 3 && Math.abs(v) <= 1 && (y == y0 + 1 || y == y0 + 2)) st = Blocks.TINTED_GLASS.defaultBlockState();
+                    else st = Blocks.WHITE_CONCRETE.defaultBlockState();
+                    roomBlock(ride, pos, st, false);
+                }
+            }
+        }
+        for (int u = -2; u <= 2; u++) {
+            for (int v = -2; v <= 2; v++) {
+                for (int y = y0; y <= y0 + 3; y++) {
+                    int[] xz = at.apply(u, v);
+                    BlockPos pos = new BlockPos(xz[0], y, xz[1]);
+                    roomBlock(ride, pos, Blocks.AIR.defaultBlockState(), true);
+                    roomKeep.add(pos);
+                }
+            }
+        }
+        // furniture
+        Direction across = dir(px, pz), out = dir(dx, dz);
+        for (int u = -2; u <= 2; u++) {
+            int[] xz = at.apply(u, 0);
+            roomBlock(ride, new BlockPos(xz[0], y0, xz[1]), Blocks.RED_CARPET.defaultBlockState(), true);
+        }
+        for (int u = 1; u <= 2; u++) { // a wardrobe
+            int[] xz = at.apply(u, -2);
+            for (int y = y0; y <= y0 + 1; y++) {
+                roomBlock(ride, new BlockPos(xz[0], y, xz[1]),
+                        Blocks.BARREL.defaultBlockState().setValue(net.minecraft.world.level.block.BarrelBlock.FACING, across), true);
+            }
+        }
+        for (int u = 0; u <= 1; u++) { // a bench against the other wall
+            int[] xz = at.apply(u, 2);
+            roomBlock(ride, new BlockPos(xz[0], y0, xz[1]),
+                    Blocks.QUARTZ_STAIRS.defaultBlockState().setValue(net.minecraft.world.level.block.StairBlock.FACING, across), true);
+        }
+        int[] pot = at.apply(2, 2);
+        roomBlock(ride, new BlockPos(pot[0], y0, pot[1]), Blocks.POTTED_ALLIUM.defaultBlockState(), true);
+
+        // the doorway into the tube: through the tube's glass and the room's wall
+        for (int k = 1; k <= 2; k++) {
+            for (int y = y0; y <= y0 + 1; y++) {
+                BlockPos d = new BlockPos(ride.x + dx * k, y, ride.z + dz * k);
+                roomBlock(ride, d, Blocks.AIR.defaultBlockState(), true);
+                if (k == 1) ride.doorway.add(d);
+            }
+        }
+
+        // a name plate by the door
+        int[] sg = at.apply(-2, 1);
+        BlockPos signPos = new BlockPos(sg[0], y0 + 1, sg[1]);
+        roomBlock(ride, signPos, Blocks.AIR.defaultBlockState(), true);
+        int d = districts.of(p.getUUID());
+        String name = p.getScoreboardName().replaceAll("[^A-Za-z0-9_]", "");
+        String cmd = String.format(java.util.Locale.ROOT,
+                "setblock %d %d %d minecraft:birch_wall_sign[facing=%s]{front_text:{messages:[\"TRIBUTE\",\"%s\",\"%s\",\"\"]}}",
+                signPos.getX(), signPos.getY(), signPos.getZ(), out.getSerializedName(), name, d > 0 ? "District " + d : "No. " + (index + 1));
+        try {
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withLevel(level).withSuppressedOutput(), cmd);
+        } catch (Exception ignored) {}
+
+        // the stylist, waiting by the wardrobe
+        int[] st = at.apply(1, -1);
+        npcs.prepStylist(server, level, st[0] + 0.5, y0, st[1] + 0.5, CapitolNpcs.yawTowards(-dx, -dz), index);
+
+        ride.room = true;
+        int[] mid = at.apply(0, 0);
+        teleport(p, mid[0] + 0.5, y0, mid[1] + 0.5, CapitolNpcs.yawTowards(-dx, -dz), 0f);
+        Msg.title(p, Component.literal("The Launch Room").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+                Component.literal("Get changed. Your tube rises in " + config.launchRoomSeconds + " seconds").withStyle(ChatFormatting.GRAY), 5, 70, 10);
+        Msg.sound(p, SoundEvents.BEACON_AMBIENT, 1f, 0.7f);
+    }
+
+    /** The stylist hands every tribute the same arena jacket (in their district's colour in a Quell). No armour value. */
+    private void giveJacket(ServerPlayer p, int index) {
+        if (!p.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).isEmpty()) return; // their kit has something there
+        int d = districts.of(p.getUUID());
+        Integer c = quell && d > 0 ? Districts.colour(d).getColor() : null;
+        ItemStack jacket = new ItemStack(Items.LEATHER_CHESTPLATE);
+        jacket.set(net.minecraft.core.component.DataComponents.DYED_COLOR, new net.minecraft.world.item.component.DyedItemColor(c != null ? c : 0x2F4858));
+        jacket.set(net.minecraft.core.component.DataComponents.ATTRIBUTE_MODIFIERS, net.minecraft.world.item.component.ItemAttributeModifiers.EMPTY);
+        jacket.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, Component.literal("Arena Jacket").withStyle(ChatFormatting.WHITE));
+        p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, jacket);
+    }
+
+    private static final String[] STYLIST_PREP = {
+            "Arms up, darling. There. The arena jacket. Everyone gets the same one, but you wear it best.",
+            "Breathe. Chin up. When that tube opens, the whole Capitol will be looking at you.",
+            "Remember: grab what you can and run. I'd hate to lose my best work on the first day."};
+
+    /** While tributes wait in their launch rooms: a countdown, the stylist's advice, and then into the tube. */
+    private void tickLaunchRooms(int prep) {
+        int left = Math.max(0, (prep - liftTicks + 19) / 20);
+        for (Ride ride : rides) {
+            ServerPlayer p = server.getPlayerList().getPlayer(ride.id);
+            if (p == null || !alive.contains(ride.id)) continue;
+            if (!ride.room) continue;
+            if (liftTicks % 20 == 0 && left > 0) {
+                p.displayClientMessage(Component.literal("Launch in " + left + "s").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                        .append(Component.literal("  ·  step into your tube when you're ready").withStyle(ChatFormatting.GRAY)), true);
+                if (left <= 5) Msg.sound(p, SoundEvents.NOTE_BLOCK_HAT.value(), 1f, 1.2f);
+            }
+            int line = liftTicks == 40 ? 0 : liftTicks == prep / 2 ? 1 : liftTicks == prep - 100 ? 2 : -1;
+            if (line >= 0) {
+                p.sendSystemMessage(Component.literal("[Stylist] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                        .append(Component.literal(STYLIST_PREP[line]).withStyle(ChatFormatting.WHITE)));
+            }
+            // no climbing out of the tube early
+            if (p.getY() > ride.bottomY + 2.5) {
+                p.teleportTo(level, ride.x + 0.5, ride.bottomY, ride.z + 0.5, Set.of(Relative.X_ROT, Relative.Y_ROT), 0f, 0f, true);
+            }
+        }
+        if (liftTicks < prep) return;
+        // time's up: everyone into their tube, and the glass slides shut behind them
+        for (Ride ride : rides) {
+            if (!ride.room) continue;
+            ServerPlayer p = server.getPlayerList().getPlayer(ride.id);
+            if (p != null && alive.contains(ride.id)) {
+                p.teleportTo(level, ride.x + 0.5, ride.bottomY, ride.z + 0.5, Set.of(Relative.X_ROT, Relative.Y_ROT), 0f, 0f, true);
+                p.setDeltaMovement(Vec3.ZERO);
+                Msg.title(p, Component.literal("Launch").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+                        Component.literal("Good luck, tribute").withStyle(ChatFormatting.GRAY), 3, 40, 10);
+            }
+            for (BlockPos dpos : ride.doorway) level.setBlock(dpos, Blocks.GLASS.defaultBlockState(), 3);
+        }
+        npcs.clearPrep(level);
+        soundAll(SoundEvents.IRON_DOOR_CLOSE, 1f, 0.8f);
     }
 
     // ------------------------------------------------------------ the Dome's traps
@@ -1703,6 +1896,7 @@ public class GameManager {
         config.borderFinalSize = 80;
         config.deathmatchAtSeconds = 2400;
         config.lifts = true;
+        config.launchRooms = true;
         config.pedestalMines = true;
         config.domeStormSeconds = 120;
         config.minPlayers = 2;
