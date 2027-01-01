@@ -414,12 +414,14 @@ public class GameManager {
 
         // Tributes onto pedestals
         startedWith = tributes.size();
-        // launch rooms need a little space between neighbouring tubes
-        boolean rooms = config.lifts && config.launchRooms
-                && 2 * Math.PI * pedestalRadius / Math.max(1, tributes.size()) >= 5.5;
+        // the launch complex under this arena, if one has been built: tributes start in its rooms
+        LaunchComplex lc = config.lifts && config.launchRooms && tributes.size() <= LaunchComplex.SLOTS ? complexFor(arena) : null;
+        if (lc != null) pedestalRadius = lc.pedR;
+        boolean rooms = lc != null;
         for (int i = 0; i < tributes.size(); i++) {
             ServerPlayer p = tributes.get(i);
-            double angle = (Math.PI * 2 * i) / tributes.size();
+            int slot = LaunchComplex.slotFor(i, tributes.size());
+            double angle = lc != null ? lc.angle(slot) : (Math.PI * 2 * i) / tributes.size();
             int px = (int) Math.floor(centerX + Math.cos(angle) * pedestalRadius);
             int pz = (int) Math.floor(centerZ + Math.sin(angle) * pedestalRadius);
             BlockPos ground = surface(px, pz);
@@ -429,8 +431,9 @@ public class GameManager {
             float yaw = (float) (Math.toDegrees(Math.atan2(centerZ - z, centerX - x)) - 90.0);
             prepare(p, GameType.SURVIVAL);
             if (config.lifts && ground.getY() - LIFT_DEPTH > level.getMinY() + 2) {
-                Ride ride = buildLift(p, ground, yaw); // starts underground and rides up
-                if (rooms) buildLaunchRoom(ride, p, i);
+                boolean room = lc != null && ground.getY() >= lc.y0 + 5;
+                Ride ride = buildLift(p, ground, yaw, room ? lc.y0 : ground.getY() - LIFT_DEPTH); // starts underground and rides up
+                if (room) enterLaunchRoom(ride, p, lc, slot);
                 rides.add(ride);
             } else {
                 teleport(p, x, y, z, yaw, 0f);
@@ -490,7 +493,6 @@ public class GameManager {
         frozenAt.clear();
         traps.clear();
         rides.clear();
-        roomKeep.clear();
         liftTicks = 0;
         changedBlocks.clear();
         chests.clear();
@@ -576,6 +578,7 @@ public class GameManager {
         if (capitolBuilder != null && capitolBuilder.tick()) capitolBuilder = null;
         training.tick(server, config.trainingSeconds);
         npcs.tick(server);
+        tickComplexBuilder();
         if (!toSpectate.isEmpty()) switchToSpectators(server);
         if (phase == Phase.IDLE) return;
         this.server = server;
@@ -1423,6 +1426,7 @@ public class GameManager {
         for (ArenaLayout a : config.layouts()) {
             if (a.inChamber(pos.getX(), pos.getY(), pos.getZ())) return false;
         }
+        if (config.launchComplex != null && new LaunchComplex(config.launchComplex).contains(pos)) return false; // no digging into the launch rooms
         return true;
     }
 
@@ -1536,9 +1540,9 @@ public class GameManager {
      * bottom. A short glass tube also stands round the pedestal until the lift arrives. Every block goes back
      * as soon as the ride is over (and again at the end of the match, as a safety net).
      */
-    private Ride buildLift(ServerPlayer p, BlockPos ground, float yaw) {
+    private Ride buildLift(ServerPlayer p, BlockPos ground, float yaw, int bottomY) {
         int gx = ground.getX(), gy = ground.getY(), gz = ground.getZ();
-        Ride ride = new Ride(p.getUUID(), gx, gz, gy, gy - LIFT_DEPTH, yaw);
+        Ride ride = new Ride(p.getUUID(), gx, gz, gy, bottomY, yaw);
         for (int y = ride.bottomY - 1; y <= gy + 2; y++) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -1611,7 +1615,6 @@ public class GameManager {
         }
         soundAll(SoundEvents.BEACON_ACTIVATE, 1f, 1.2f);
         rides.clear();
-        roomKeep.clear();
         liftTicks = 0;
     }
 
@@ -1620,117 +1623,89 @@ public class GameManager {
     /** True while tributes are waiting in their launch rooms or riding up (stylist NPCs may exist). */
     public boolean launchRoomsActive() { return phase == Phase.COUNTDOWN && !rides.isEmpty(); }
 
-    private final Set<BlockPos> roomKeep = new HashSet<>(); // launch-room air and tubes other rooms mustn't wall over
-
-    private static Direction dir(int dx, int dz) {
-        if (dx > 0) return Direction.EAST;
-        if (dx < 0) return Direction.WEST;
-        return dz > 0 ? Direction.SOUTH : Direction.NORTH;
+    /** The launch complex under this arena, or null if none has been built there. */
+    LaunchComplex complexFor(ArenaLayout a) {
+        HGConfig.ComplexInfo info = config.launchComplex;
+        if (info == null || a == null || a.cx != info.x || a.cz != info.z) return null;
+        return new LaunchComplex(info);
     }
 
-    private void roomBlock(Ride ride, BlockPos pos, BlockState state, boolean force) {
-        BlockPos key = pos.immutable();
-        if (!force && roomKeep.contains(key)) return;
-        place(key, state);
-        ride.shaft.add(key);
+    private LaunchComplex.Builder complexBuilder;
+    private MinecraftServer complexServer;
+
+    /** Starts building the launch complex under the Dome. Returns an error or null. */
+    public String buildLaunchComplex(MinecraftServer srv) {
+        if (isRunning()) return "Wait until the match is over.";
+        if (complexBuilder != null) return "The launch complex is already being built.";
+        HGConfig.ArenaRecord r = config.arenas.get("dome");
+        if (r == null) return "Build the Dome first (/hg arena build dome confirm).";
+        ServerLevel lvl = srv.overworld();
+        ArenaLayout a = new ArenaLayout(r.x, r.z, r.baseY, r.radius, r.style);
+        int pedR = Math.max(config.pedestalRadius, a.pedestalRadius());
+        HGConfig.ComplexInfo probe = new HGConfig.ComplexInfo();
+        probe.x = a.cx; probe.z = a.cz; probe.pedestalRadius = pedR;
+        LaunchComplex shape = new LaunchComplex(probe);
+        int lowest = Integer.MAX_VALUE;
+        for (int s = 0; s < LaunchComplex.SLOTS; s++) {
+            int[] t = shape.tube(s);
+            lvl.getChunk(t[0] >> 4, t[1] >> 4);
+            lowest = Math.min(lowest, Ground.y(lvl, t[0], t[1], false));
+        }
+        HGConfig.ComplexInfo info = new HGConfig.ComplexInfo();
+        info.x = a.cx; info.z = a.cz; info.pedestalRadius = pedR;
+        info.y = Math.max(lvl.getMinY() + 4, lowest - 13);
+        info.gen = (config.launchComplex != null ? config.launchComplex.gen : 0) + 1;
+        config.launchComplex = info;
+        config.save();
+        complexServer = srv;
+        complexBuilder = new LaunchComplex.Builder(new LaunchComplex(info), lvl, npcs);
+        return null;
     }
 
-    /**
-     * Builds the tribute's launch room beside the bottom of their tube, on the side away from the Cornucopia:
-     * white walls, a lit ceiling, a mirror, a wardrobe, a bench, a red carpet to the tube, a name sign and a
-     * stylist. Everything goes back when the lifts arrive, like the tube itself.
-     */
-    private void buildLaunchRoom(Ride ride, ServerPlayer p, int index) {
-        for (BlockPos at : ride.shaft) roomKeep.add(at);
-        double ox = ride.x + 0.5 - centerX, oz = ride.z + 0.5 - centerZ;
-        final int dx = Math.abs(ox) >= Math.abs(oz) ? (ox >= 0 ? 1 : -1) : 0;
-        final int dz = dx != 0 ? 0 : (oz >= 0 ? 1 : -1);
-        final int px = -dz, pz = dx;     // across the room
-        int y0 = ride.bottomY;           // the room's floor level matches the lift platform
-        final int cx = ride.x + dx * 5, cz = ride.z + dz * 5;
-        java.util.function.BiFunction<Integer, Integer, int[]> at = (u, v) -> new int[]{cx + dx * u + px * v, cz + dz * u + pz * v};
+    private void tickComplexBuilder() {
+        if (complexBuilder == null) return;
+        boolean done = complexBuilder.tick(complexServer, buildMillis);
+        if (complexServer.getTickCount() % 100 == 0 && !done) {
+            int pct = (int) (100L * complexBuilder.placed() / Math.max(1, complexBuilder.total()));
+            for (ServerPlayer p : complexServer.getPlayerList().getPlayers()) {
+                p.displayClientMessage(Msg.info("Building the launch complex... " + pct + "%"), true);
+            }
+        }
+        if (done) {
+            complexBuilder = null;
+            complexServer.getPlayerList().broadcastSystemMessage(Msg.good(
+                    "The launch complex is ready! Visit it any time with /hg launchroom (or /hg launchroom <1-24> for one room)."), false);
+        }
+    }
 
-        // the shell first, then the inside
-        for (int u = -3; u <= 4; u++) {
-            for (int v = -3; v <= 3; v++) {
-                for (int y = y0 - 1; y <= y0 + 4; y++) {
-                    int[] xz = at.apply(u, v);
-                    BlockPos pos = new BlockPos(xz[0], y, xz[1]);
-                    boolean inside = Math.abs(u) <= 2 && Math.abs(v) <= 2 && y >= y0 && y <= y0 + 3;
-                    if (inside) continue;
-                    BlockState st;
-                    if (u == 4) {
-                        if (Math.abs(v) > 1 || y < y0 + 1 || y > y0 + 2) continue;
-                        st = Blocks.BLACK_CONCRETE.defaultBlockState();      // the dark behind the mirror
-                    } else if (y == y0 - 1) st = Blocks.POLISHED_DIORITE.defaultBlockState();
-                    else if (y == y0 + 4) st = Math.abs(u) == 1 && Math.abs(v) == 1 && u < 3
-                            ? Blocks.SEA_LANTERN.defaultBlockState() : Blocks.SMOOTH_QUARTZ.defaultBlockState();
-                    else if (u == 3 && Math.abs(v) <= 1 && (y == y0 + 1 || y == y0 + 2)) st = Blocks.TINTED_GLASS.defaultBlockState();
-                    else st = Blocks.WHITE_CONCRETE.defaultBlockState();
-                    roomBlock(ride, pos, st, false);
-                }
-            }
+    /** Sends a player to the launch complex corridor, or into one room. Returns an error or null. */
+    public String visitLaunchComplex(ServerPlayer p, int room) {
+        if (config.launchComplex == null) return "There's no launch complex yet. An operator can build one with /hg launchroom build.";
+        if (isRunning() && alive.contains(p.getUUID())) return "Not during your match!";
+        LaunchComplex lc = new LaunchComplex(config.launchComplex);
+        ServerLevel lvl = ((ServerLevel) p.level()).getServer().overworld();
+        if (room >= 1 && room <= LaunchComplex.SLOTS) {
+            BlockPos at = lc.roomSpot(room - 1);
+            p.teleportTo(lvl, at.getX() + 0.5, at.getY(), at.getZ() + 0.5, Set.of(), lc.facingTube(room - 1), 0f, true);
+        } else {
+            BlockPos at = lc.spawn();
+            p.teleportTo(lvl, at.getX() + 0.5, at.getY(), at.getZ() + 0.5, Set.of(), 90f, 0f, true);
         }
-        for (int u = -2; u <= 2; u++) {
-            for (int v = -2; v <= 2; v++) {
-                for (int y = y0; y <= y0 + 3; y++) {
-                    int[] xz = at.apply(u, v);
-                    BlockPos pos = new BlockPos(xz[0], y, xz[1]);
-                    roomBlock(ride, pos, Blocks.AIR.defaultBlockState(), true);
-                    roomKeep.add(pos);
-                }
-            }
-        }
-        // furniture
-        Direction across = dir(px, pz), out = dir(dx, dz);
-        for (int u = -2; u <= 2; u++) {
-            int[] xz = at.apply(u, 0);
-            roomBlock(ride, new BlockPos(xz[0], y0, xz[1]), Blocks.RED_CARPET.defaultBlockState(), true);
-        }
-        for (int u = 1; u <= 2; u++) { // a wardrobe
-            int[] xz = at.apply(u, -2);
-            for (int y = y0; y <= y0 + 1; y++) {
-                roomBlock(ride, new BlockPos(xz[0], y, xz[1]),
-                        Blocks.BARREL.defaultBlockState().setValue(net.minecraft.world.level.block.BarrelBlock.FACING, across), true);
-            }
-        }
-        for (int u = 0; u <= 1; u++) { // a bench against the other wall
-            int[] xz = at.apply(u, 2);
-            roomBlock(ride, new BlockPos(xz[0], y0, xz[1]),
-                    Blocks.QUARTZ_STAIRS.defaultBlockState().setValue(net.minecraft.world.level.block.StairBlock.FACING, across), true);
-        }
-        int[] pot = at.apply(2, 2);
-        roomBlock(ride, new BlockPos(pot[0], y0, pot[1]), Blocks.POTTED_ALLIUM.defaultBlockState(), true);
+        return null;
+    }
 
-        // the doorway into the tube: through the tube's glass and the room's wall
-        for (int k = 1; k <= 2; k++) {
-            for (int y = y0; y <= y0 + 1; y++) {
-                BlockPos d = new BlockPos(ride.x + dx * k, y, ride.z + dz * k);
-                roomBlock(ride, d, Blocks.AIR.defaultBlockState(), true);
-                if (k == 1) ride.doorway.add(d);
-            }
+    /** Puts the tribute in their launch room: the tube's glass opens, and their name goes on the door. */
+    private void enterLaunchRoom(Ride ride, ServerPlayer p, LaunchComplex lc, int slot) {
+        for (BlockPos d : lc.doorway(slot)) {
+            place(d, Blocks.AIR.defaultBlockState());
+            ride.doorway.add(d);
+            ride.shaft.add(d);
         }
-
-        // a name plate by the door
-        int[] sg = at.apply(-2, 1);
-        BlockPos signPos = new BlockPos(sg[0], y0 + 1, sg[1]);
-        roomBlock(ride, signPos, Blocks.AIR.defaultBlockState(), true);
         int d = districts.of(p.getUUID());
-        String name = p.getScoreboardName().replaceAll("[^A-Za-z0-9_]", "");
-        String cmd = String.format(java.util.Locale.ROOT,
-                "setblock %d %d %d minecraft:birch_wall_sign[facing=%s]{front_text:{messages:[\"TRIBUTE\",\"%s\",\"%s\",\"\"]}}",
-                signPos.getX(), signPos.getY(), signPos.getZ(), out.getSerializedName(), name, d > 0 ? "District " + d : "No. " + (index + 1));
-        try {
-            server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withLevel(level).withSuppressedOutput(), cmd);
-        } catch (Exception ignored) {}
-
-        // the stylist, waiting by the wardrobe
-        int[] st = at.apply(1, -1);
-        npcs.prepStylist(server, level, st[0] + 0.5, y0, st[1] + 0.5, CapitolNpcs.yawTowards(-dx, -dz), index);
-
+        LaunchComplex.writeSign(server, level, lc, slot, "TRIBUTE", p.getScoreboardName(), d > 0 ? "District " + d : "No. " + (slot + 1));
         ride.room = true;
-        int[] mid = at.apply(0, 0);
-        teleport(p, mid[0] + 0.5, y0, mid[1] + 0.5, CapitolNpcs.yawTowards(-dx, -dz), 0f);
+        BlockPos at = lc.roomSpot(slot);
+        teleport(p, at.getX() + 0.5, at.getY(), at.getZ() + 0.5, lc.facingTube(slot), 0f);
         Msg.title(p, Component.literal("The Launch Room").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
                 Component.literal("Get changed. Your tube rises in " + config.launchRoomSeconds + " seconds").withStyle(ChatFormatting.GRAY), 5, 70, 10);
         Msg.sound(p, SoundEvents.BEACON_AMBIENT, 1f, 0.7f);
@@ -1788,7 +1763,6 @@ public class GameManager {
             }
             for (BlockPos dpos : ride.doorway) level.setBlock(dpos, Blocks.GLASS.defaultBlockState(), 3);
         }
-        npcs.clearPrep(level);
         soundAll(SoundEvents.IRON_DOOR_CLOSE, 1f, 0.8f);
     }
 

@@ -201,11 +201,13 @@ The tank is rebuilt automatically when the match ends.
 | `/hg arena cornucopia` | ops | Rebuild just the cornucopia (swaps an old horn for the pavilion) |
 | `/event <name>` | ops | Set off an event now: volcano, butterflies, squirrels, feast, refill, border, deathmatch, glitch, endgrace, fallen |
 
-## The Launch Room
+## The Launch Complex
 
-Before the lifts rise, every tribute waits in their own underground launch room beside the bottom of their tube. It has white walls, a mirror, a wardrobe, a bench, a red carpet to the tube, a sign with their name and district, and a stylist. The stylist hands them the arena jacket: the same for everyone, or in their district's colour in a Quarter Quell, and with no armour value. A countdown shows on screen. Tributes can step into the tube whenever they're ready, and when time's up the glass slides shut and the lift rises. The rooms vanish once everyone is in the arena.
+Under the Dome there can be a permanent launch complex: 24 launch rooms in a ring, one under each pedestal slot, joined by a circular corridor. Build it once with `/hg launchroom build` (after the Dome is built). Anyone can visit it any time outside their own match with `/hg launchroom`, or `/hg launchroom <1-24>` for one room. That's handy for filming a pre-game show.
 
-Settings: `/hg set rooms true/false` and `/hg set roomtime 30` (seconds). The rooms need lifts on (`/hg set lift true`).
+Each room has white walls, a lit ceiling, a mirror, a wardrobe, a bench, a red carpet to the glass launch tube, a name plate and a stylist. In a match, each tribute starts in their own room. The stylist hands them the arena jacket: the same for everyone, or in their district's colour in a Quarter Quell, and with no armour value. Their name goes on the door, and a countdown runs. When time's up, they're in the tube, the glass slides shut and the lift rises to their pedestal. Tributes can't dig into the complex from the arena.
+
+Settings: `/hg set rooms true/false`, `/hg set roomtime 30` (seconds). Rooms need lifts on and at most 24 tributes.
 
 ## People of the Capitol
 

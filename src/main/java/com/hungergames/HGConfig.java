@@ -118,6 +118,12 @@ public class HGConfig {
         public int x, z, baseY, radius, stage, index;
     }
     public BuildProgress building = null;
+
+    /** The launch complex under the Dome (built with /hg launchroom build). */
+    public static class ComplexInfo {
+        public int x, z, y, pedestalRadius, gen;
+    }
+    public ComplexInfo launchComplex = null;
     public String activeArena = "";           // used when voting is off (or only one arena is built)
     public boolean arenaVoting = true;        // with 2+ arenas built, players vote before each match
     public int voteSeconds = 20;

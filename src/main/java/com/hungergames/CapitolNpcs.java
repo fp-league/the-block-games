@@ -281,15 +281,16 @@ public final class CapitolNpcs {
 
     private void removeLoaded(ServerLevel level) {
         List<Entity> ours = new ArrayList<>();
-        for (Entity e : level.getAllEntities()) if (isNpc(e)) ours.add(e);
+        for (Entity e : level.getAllEntities()) if (isNpc(e) && roleOf(e) != Role.PREP) ours.add(e);
         for (Entity e : ours) e.discard();
     }
 
     /** Called whenever an entity loads: stale NPCs from an older set are cleared. */
     public void onEntityLoad(Entity e) {
         if (!isNpc(e)) return;
-        if (roleOf(e) == Role.PREP) { // launch-room stylists only live while tributes are in their rooms
-            if (!game.launchRoomsActive()) toDiscard.add(e);
+        if (roleOf(e) == Role.PREP) { // launch-room stylists belong to the current launch complex
+            HGConfig.ComplexInfo lc = game.config().launchComplex;
+            if (lc == null || genOf(e) != lc.gen) toDiscard.add(e);
             return;
         }
         HGConfig c = game.config();
@@ -319,8 +320,8 @@ public final class CapitolNpcs {
     }
 
     /** A stylist waiting in a tribute's launch room under the arena. */
-    public void prepStylist(MinecraftServer server, ServerLevel level, double x, double y, double z, float yaw, int index) {
-        UUID id = id(game.config().npcGen, Role.PREP, index);
+    public void prepStylist(MinecraftServer server, ServerLevel level, double x, double y, double z, float yaw, int index, int gen) {
+        UUID id = id(gen, Role.PREP, index);
         Entity old = level.getEntity(id);
         if (old != null) old.discard();
         Spot s = new Spot(Role.PREP, index, 0, 0, yaw, "stylist");

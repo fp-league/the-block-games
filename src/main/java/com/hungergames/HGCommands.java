@@ -234,6 +234,22 @@ public final class HGCommands {
                             game.npcs().remove(ctx.getSource().getServer());
                             return ok(ctx, "All Capitol NPCs removed. /hg npcs brings them back.");
                         })))
+                .then(Commands.literal("launchroom")
+                        .executes(ctx -> {
+                            String err = game.visitLaunchComplex(ctx.getSource().getPlayerOrException(), 0);
+                            return err != null ? fail(ctx, err) : ok(ctx, "Welcome to the launch complex.");
+                        })
+                        .then(Commands.literal("build")
+                                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                                .executes(ctx -> {
+                                    String err = game.buildLaunchComplex(ctx.getSource().getServer());
+                                    return err != null ? fail(ctx, err) : ok(ctx, "Building the launch complex under the Dome: 24 launch rooms and a corridor. It takes a minute or two.");
+                                }))
+                        .then(Commands.argument("room", IntegerArgumentType.integer(1, LaunchComplex.SLOTS)).executes(ctx -> {
+                            int n = IntegerArgumentType.getInteger(ctx, "room");
+                            String err = game.visitLaunchComplex(ctx.getSource().getPlayerOrException(), n);
+                            return err != null ? fail(ctx, err) : ok(ctx, "Launch room " + n + ".");
+                        })))
                 .then(Commands.literal("president")
                         .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
                         .then(Commands.literal("name").then(Commands.argument("name", StringArgumentType.greedyString()).executes(ctx -> {
